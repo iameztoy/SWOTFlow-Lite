@@ -21,7 +21,7 @@ GROUPS = {
     "Mosaics": {"mosaic_manifest":"Every recorded mosaic", "mosaic_output_grid_counts":"Mosaics by output grid", "mosaic_source_tile_counts":"Mosaics by source tile", "mosaic_exclusion_rows":"Excluded source files"},
     "Uploads": {"cloud":"Cloud transfers, ingestions and cleanup", "upload_status_counts":"Upload outcomes", "uploaded_tile_counts":"Verified assets by source tile", "uploaded_date_counts":"Verified assets by date", "uploaded_processing_level_counts":"Source versions in EE assets", "uploaded_grid_counts":"EE output grids", "upload_error_counts":"Upload errors", "ready_not_uploaded_rows":"Ready mosaics awaiting upload", "collection_unknown":"Untracked collection assets", "collection_conflicts":"Duplicate memberships"},
     "NASA history": {"nasa_searches":"All catalogue searches", "nasa_candidates":"Selected search: filenames and version choices", "nasa_events":"Selected search: download events", "nasa_versions":"Selected search: NASA versus recorded EE versions"},
-    "Runs and updates": {"plan_revisions":"Lite plan history", "stage_history":"Stage results and recovery attempts", "update_runs":"Engine update runs", "update_campaigns":"Engine update windows", "update_campaign_details":"Update window details", "update_coverage_tile_rows":"Engine update coverage", "all_update_coverage":"All recorded update windows"},
+    "Runs and updates": {"update_summaries":"Update summary", "update_files":"Update NASA files", "update_mosaics":"Update mosaics", "plan_revisions":"Lite plan history", "stage_history":"Stage results and recovery attempts", "update_runs":"Engine update runs", "update_campaigns":"Engine update windows", "update_campaign_details":"Update window details", "update_coverage_tile_rows":"Engine update coverage", "all_update_coverage":"All recorded update windows"},
     "Storage and cleanup": {"cleanup":"Disk and cleanup totals", "cleanup_history":"Recorded local cleanup results", "cloud":"Cloud copies and cleanup timestamps"},
     "Consolidation": {"consolidation_tiles":"Registered tile coverage", "consolidation_products":"Replacement register", "consolidation_conflicts":"Registered conflicts", "consolidation_summary":"Register totals", "consolidation_untracked":"Untracked registered assets"},
 }
@@ -38,6 +38,9 @@ DEFAULT_NOTES = {
     "nasa_candidates":"Choose a row in All catalogue searches, then Load NASA search. Includes lower versions excluded by the existing priority rules.",
     "nasa_events":"Download and transfer events from the selected catalogue search. Original filenames remain in the durable NASA history database.",
     "nasa_versions":"Saved NASA search versus loaded EE lineage, respecting processing-version priority. This is metadata history, not a fresh NASA query or a spatial/pixel-gap assessment.",
+    "update_summaries":"Dates are inclusive. A new tile adds its full selected period. Processed means inclusion in a completed mosaic. Counts follow the latest saved evidence for files introduced by this plan.",
+    "update_files":"Each added preferred NASA file appears once per update. Processed means its exact source version has a completed mosaic receipt. Pending means it still needs Earth Engine verification in the current plan.",
+    "update_mosaics":"One row per affected date, cycle, pass and output grid. EE verified requires matching source and asset evidence. Local and submitted mosaics remain pending. See the inventory time above.",
     "update_runs":"Full-engine update records when present. Lite's current scope revisions and stage attempts are shown under Lite plan history and Stage results.",
 }
 
@@ -54,6 +57,9 @@ LEADING_COLUMNS = {
     "nasa_candidates":("filename","tile","crid","counter","selected","preferred","reason","collection"),
     "nasa_events":("filename","utc","action","status","local_path"),
     "nasa_versions":("tile","date","status","preferred_nasa","best_recorded_ee","preferred_downloaded"),
+    "update_summaries":("kind","added_dates","added_tiles","new_files","new_files_processed","mosaics","ee_verified","pending_files","pending_mosaics"),
+    "update_files":("filename","tile","date","change","processed","pending","state","asset_id"),
+    "update_mosaics":("date","cycle","pass","grid","state","asset_id","added_inputs","total_inputs","local_mosaic"),
     "stage_history":("tile","batch","stage","status","start_time","end_time","message"),
     "cleanup_history":("tile","batch","stage","status","deleted_files","deleted_bytes","end_time","message"),
 }
@@ -90,6 +96,9 @@ class StatisticsPanel(ttk.Frame):
         self.view_combo.pack(side="left",padx=8)
         self.group_combo.bind("<<ComboboxSelected>>",lambda e:self.group_changed())
         self.view_combo.bind("<<ComboboxSelected>>",lambda e:self.select_table())
+        self.update_choice = ttk.Combobox(choices, state="readonly", width=32)
+        self.update_choice.bind("<<ComboboxSelected>>", lambda e: self.select_table())
+        self.update_ids = {}
         self.note=tk.StringVar(); self.note_label=ttk.Label(self,textvariable=self.note,wraplength=950)
         self.note_label.grid(row=3,column=0,sticky="ew",pady=4)
         find=ttk.Frame(self);find.grid(row=4,column=0,sticky="ew",pady=4)
@@ -98,6 +107,8 @@ class StatisticsPanel(ttk.Frame):
         entry.bind("<Return>",lambda e:self.filter_rows())
         ttk.Button(find,text="Find",command=self.filter_rows).pack(side="left")
         ttk.Button(find,text="Clear filter",command=self.clear_filter).pack(side="left",padx=5)
+        self.pending_only = tk.BooleanVar(value=False)
+        self.pending_check = ttk.Checkbutton(find, text="Pending only", variable=self.pending_only, command=self.select_table)
         self.page_label=tk.StringVar();ttk.Label(find,textvariable=self.page_label).pack(side="right")
         ttk.Button(find,text="Next →",command=lambda:self.move_page(1)).pack(side="right")
         ttk.Button(find,text="← Previous",command=lambda:self.move_page(-1)).pack(side="right",padx=5)
@@ -123,6 +134,8 @@ class StatisticsPanel(ttk.Frame):
             for label in (self.summary_label,self.note_label):label.configure(wraplength=max(250,event.width-10))
 
     def clear(self, message: str="Loading Statistics…") -> None:
+        self.update_ids = {}
+        self.pending_only.set(False)
         self.result={};self.summary.set(message);self.select_table()
 
     def render(self,result: dict) -> None:
@@ -155,6 +168,24 @@ class StatisticsPanel(ttk.Frame):
 
     def select_table(self,reset: bool=True) -> None:
         key=self.key();self.rows=self.result.get("tables",{}).get(key,[])
+        if key in ("update_summaries", "update_files", "update_mosaics"):
+            previous_id = self.update_ids.get(self.update_choice.get())
+            summaries = self.result.get("tables", {}).get("update_summaries", [])
+            self.update_ids = {row["label"]: row["update_id"] for row in reversed(summaries)}
+            self.update_choice.configure(values=list(self.update_ids))
+            label = next((label for label, uid in self.update_ids.items() if uid == previous_id),
+                         next(iter(self.update_ids), ""))
+            self.update_choice.set(label)
+            self.update_choice.pack(side="left")
+            self.rows = [row for row in self.rows if row["update_id"] == self.update_ids.get(label)]
+        else:
+            self.update_choice.pack_forget()
+        if key in ("update_files", "update_mosaics"):
+            self.pending_check.pack(side="left", padx=4)
+            if self.pending_only.get():
+                self.rows = [row for row in self.rows if row.get("pending")]
+        else:
+            self.pending_check.pack_forget()
         available=list(dict.fromkeys(k for row in self.rows for k in row))
         self.columns=[k for k in LEADING_COLUMNS.get(key,()) if k in available]
         self.columns.extend(k for k in available if k not in self.columns)
@@ -175,6 +206,15 @@ class StatisticsPanel(ttk.Frame):
                 note+=f" Search status: {comparison['catalogue_status']}; catalogue: {comparison.get('catalogue_time','')}; EE inventory: {comparison.get('inventory_time','') or 'not checked'}."
             if comparison.get("note"):note+=" "+comparison["note"]
             if comparison.get("limitations"):note+=" "+display(comparison["limitations"])
+        if key in ("update_summaries", "update_files", "update_mosaics") and label:
+            selected = next(row for row in summaries if row["update_id"] == self.update_ids[label])
+            if "new_files" in selected:
+                dates = ", ".join(selected["added_dates"]) or "none"
+                note = (f"Added dates: {dates} · New NASA files in mosaics: {selected['new_files_processed']}/{selected['new_files']} · "
+                        f"Mosaics verified in EE: {selected['ee_verified']}/{selected['mosaics']} · "
+                        f"Pending verification: {selected['pending_files']} inputs in {selected['pending_mosaics']} mosaics.\n" + note)
+            else:
+                note = selected["detail"]
         self.note.set(note);self.filter_rows(reset=reset)
 
     def filter_rows(self,reset: bool=True) -> None:

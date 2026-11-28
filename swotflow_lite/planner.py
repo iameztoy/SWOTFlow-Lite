@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import time
@@ -204,6 +204,10 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
             "scheduling": {"zone_batch_window": config["lite"].get("zone_batch_window", "adaptive"),
                            "batch_mosaics": config["lite"]["batch_mosaics"],
                            "batch_source_gib": config["lite"]["batch_source_gib"]}}
+    from swotflow_lite.update_statistics import plan_identity
+    plan["planned_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    plan["update_sequence"] = old.get("update_sequence", 0) + 1
+    plan["previous_update_id"] = plan_identity(old) if old else ""
     if old:
         archive = root/"00_logs/lite_plan_history"/(hashlib.sha256(json.dumps(old,sort_keys=True).encode()).hexdigest()+".json")
         write_json(archive, old)

@@ -151,6 +151,82 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(value['comparison']['rows'][0]['preferred_nasa'],new)
         self.assertEqual(before,history.path.read_bytes())
 
+    def test_update_summary_counts_added_sources_once_and_tracks_mosaic_evidence(self):
+        from swotflow.verification.pipeline import digest
+        from swotflow_lite.update_statistics import plan_identity, update_tables
+
+        old = deepcopy(self.plan)
+        old["scope"]["end"] = "2023-12-31"
+        old["batches"] = old["batches"][:1]
+        old["scans"] = old["scans"][:1]
+        archive = self.project.root / "00_logs/lite_plan_history"
+        model.write_json(archive / "zzz-initial.json", old)
+        stage = deepcopy(self.plan)
+        extra = name(day="20240921")
+        stage["batches"][1]["expected"][extra] = self.proof
+        stage["previous_update_id"] = plan_identity(old)
+        stage["update_sequence"] = 1
+        model.write_json(archive / "aaa-extension.json", stage)
+        noop = deepcopy(stage)
+        noop["previous_update_id"] = plan_identity(stage)
+        noop["scans"][1]["scan_id"] = "new search"
+        noop["update_sequence"] = 2
+        # The second file already has a local mosaic, even though the transfer failed.
+        rows = [{"asset_id": "ee/first", "state": "VERIFIED", "receipt": {"sources": {self.names[0]: self.proof}}},
+                {"asset_id": "ee/second", "state": "FAILED", "receipt": {"sources": {self.names[1]: self.proof}},
+                 "error": "transfer failed"}]
+        lineage = {"status": "current", "asset_source_digests": {"ee/first": digest(rows[0]["receipt"]["sources"])}}
+        revisions = details.run_history(self.project, noop)[0]
+        def summarize():
+            return update_tables(self.project, noop, revisions, [], rows, self.represented, lineage)
+        result = summarize()
+        initial, extension, unchanged = result["update_summaries"]
+        self.assertEqual((initial["kind"], initial["ee_verified"]), ("Initial plan", 1))
+        self.assertEqual(extension["added_dates"], ["2024-01-01 to 2024-12-31"])
+        self.assertEqual((extension["new_files"], extension["new_files_processed"], extension["pending_files"]), (2, 1, 2))
+        self.assertEqual((unchanged["added_dates"], unchanged["new_files"], unchanged["mosaics"]), ([], 0, 0))
+        self.assertEqual([r["state"] for r in result["update_mosaics"] if r["asset_id"] == "ee/second"], ["FAILED"])
+        rows[1]["state"] = "VERIFIED"
+        lineage["asset_source_digests"]["ee/second"] = digest(rows[1]["receipt"]["sources"])
+        updated = summarize()["update_summaries"][1]
+        self.assertEqual((updated["ee_verified"], updated["new_files"], updated["pending_files"]), (1, 2, 1))
+        del lineage["asset_source_digests"]["ee/second"]
+        self.assertEqual(summarize()["update_summaries"][1]["pending_files"], 2)
+
+    def test_update_dates_and_legacy_order_use_saved_catalogue_records(self):
+        from swotflow_lite.update_statistics import added_dates, ordered_revisions
+        self.assertEqual(added_dates({"start":"2024-02-01","end":"2024-02-28"},
+                                     {"start":"2024-01-31","end":"2024-02-29"}), ["2024-01-31","2024-02-29"])
+        self.assertEqual(added_dates({"start":"2024-01-01","end":"2024-01-31"},
+                                     {"start":"2024-02-03","end":"2024-02-08"}), ["2024-02-03 to 2024-02-08"])
+        def revision(filename, uid):
+            return {"revision":filename,"update_id":uid,"scan_ids":[uid],"start":"2024-01-01"}
+        entries = [revision("current","three"), revision("aaa.json","two"), revision("zzz.json","one")]
+        scans = [{"id":s} for s in ("three","two","one")]
+        self.assertEqual([r["update_id"] for r in ordered_revisions(entries, scans)], ["one","two","three"])
+        with self.assertRaisesRegex(ValueError, "order cannot be established"):
+            ordered_revisions(entries, [])
+
+    def test_update_summaries_keep_cleaned_mosaics_and_do_not_guess_missing_baseline(self):
+        from swotflow.verification.pipeline import VerificationStore
+        from swotflow_lite.update_statistics import update_tables
+        project = self.project
+        filename = self.names[0]
+        proof = {"stage": "mosaic", "path": str(project.root / "cleaned.tif"), "settings": {"grouping_mode": "utm_zone"},
+                 "sources": {filename: self.proof}}
+        store = VerificationStore(project.root / "00_logs")
+        with store.connection(write=True) as db:
+            db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES(?,?,?,?)",
+                       (proof["path"], "mosaic", "2026-01-01", json.dumps(proof)))
+        def summary():
+            return update_tables(project, self.plan, details.run_history(project, self.plan)[0], [], [], {}, {})
+        result = summary()
+        self.assertEqual(result["update_summaries"][0]["new_files_processed"], 1)
+        self.assertEqual(result["update_summaries"][0]["pending_files"], 2)
+        self.assertEqual(result["update_files"][0]["state"], "Awaiting upload")
+        self.plan["previous_update_id"] = "missing archive"
+        self.assertEqual(summary()["update_summaries"][0]["kind"], "Comparison unavailable")
+
     def test_run_and_cleanup_history_survive_archived_plan_without_duplicates(self):
         folder=self.project.root/'00_logs/lite_runs/first/automatic';folder.mkdir(parents=True)
         self.plan['batches'][0].update(run_dir=str(folder),run_mode='automatic')
@@ -200,6 +276,31 @@ class StatisticsUITests(unittest.TestCase):
         self.assertGreater(len(window.canvas.find_all()),10)
         self.assertGreater(len(window.chart.find_all()),4)
         window.destroy()
+
+    def test_update_selector_filters_summary_and_details_and_survives_refresh(self):
+        panel = StatisticsPanel(self.root, lambda: None, lambda: None, lambda _: None)
+        summaries = [{"update_id": str(i), "label": str(i), "new_files": i, "new_files_processed": 0,
+                      "added_dates": [], "ee_verified": 0, "mosaics": i, "pending_files": i,
+                      "pending_mosaics": i} for i in (1, 2)]
+        tables = {"update_summaries": summaries, "update_mosaics": [{"update_id":"1","state":"FAILED"}]}
+        panel.render({"tables": tables})
+        panel.group.set("Runs and updates")
+        panel.group_changed()
+        self.assertEqual(panel.rows, [summaries[1]])
+        panel.update_choice.set("1")
+        panel.view.set(GROUPS["Runs and updates"]["update_mosaics"])
+        panel.select_table()
+        panel.render({"tables": tables})
+        self.assertEqual(panel.rows, tables["update_mosaics"])
+        self.assertIn("Pending verification", panel.note.get())
+        panel.pending_only.set(True)
+        panel.select_table()
+        self.assertEqual(panel.rows, [])
+        tables["update_mosaics"][0]["pending"] = True
+        panel.render({"tables": tables})
+        self.assertEqual(panel.rows, tables["update_mosaics"])
+        panel.clear()
+        self.assertEqual(panel.rows, [])
 
     def test_history_search_is_preserved_on_refresh_but_not_project_change(self):
         panel=StatisticsPanel(self.root,lambda:None,lambda:None,lambda x:None)

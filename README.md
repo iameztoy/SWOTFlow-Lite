@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.5.4
+# SWOTFlow Lite v0.6.0
+
+**Statistics → Runs and updates → Update summary** shows the added dates, newly selected sources, local processing and EE outcomes for each saved plan. Select **Update mosaics** or **Update NASA files** for the individual records.
 
 **New installations start with a 3 GiB automatic Cloud staging cap.** You can change it in Cloud. Saved project settings and personal overrides take precedence.
 

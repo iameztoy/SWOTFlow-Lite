@@ -1,5 +1,10 @@
 # Release history
 
+## 0.6.0 - 28 November 2026
+
+- Select an update in Statistics to see added dates and tiles, new preferred NASA files included in mosaics, verified EE asset IDs, and outstanding files and mosaics. Results reflect the latest retained evidence, including after retries and cleanup.
+- New plans record their timestamp and predecessor. Existing plans use their archived scopes and NASA search order when available.
+
 ## 0.5.4 - 28 November 2026
 
 - Use 3 GiB as the automatic Cloud staging cap for newly created Lite projects, including installations with no personal defaults or a partial Cloud profile. Existing project settings and explicit personal caps take precedence. The local processing batch has its own limit.

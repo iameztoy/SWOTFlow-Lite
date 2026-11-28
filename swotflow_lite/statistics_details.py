@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from itertools import chain
 import csv
 from datetime import date, datetime, timezone
 import json
@@ -15,6 +16,7 @@ from swotflow.project.insights import ProjectInsights, project_insights_snapshot
 from swotflow_lite.planner import science_identity
 from swotflow_lite.project import write_json
 from swotflow_lite.grouping import batch_tiles, tile_inputs
+from swotflow_lite.update_statistics import plan_identity, update_tables
 
 
 def requested_scope(config: dict) -> dict:
@@ -193,13 +195,16 @@ def input_rows(plan: dict, represented: dict, history: dict) -> list[dict]:
 def run_history(project: object, plan: dict) -> tuple[list, list]:
     """Read Lite plan revisions and stage outcomes; no checkpoint is rewritten."""
     revisions, stages = [], []
-    versions = [("current", plan)]
-    for path in sorted((project.root/"00_logs/lite_plan_history").glob("*.json")):
-        versions.append((path.name, json.loads(path.read_text(encoding="utf-8"))))
+    archived = ((path.name, json.loads(path.read_text(encoding="utf-8")))
+                for path in sorted((project.root/"00_logs/lite_plan_history").glob("*.json")))
+    versions = chain([("current", plan)], archived)
     seen = set()
     for name, version in versions:
         scope = version.get("scope", {})
-        revisions.append({"revision":name, **scope, "batches":len(version.get("batches", [])),
+        revisions.append({"revision":name, **scope, "update_id":plan_identity(version),
+                          "planned_at":version.get("planned_at", ""), "update_sequence":version.get("update_sequence"),
+                          "scan_ids":sorted({s["scan_id"] for s in version.get("scans", []) if s.get("scan_id")}),
+                          "batches":len(version.get("batches", [])),
                           "expected":len({k for b in version.get("batches", []) for k in b["expected"]})})
         for batch in version.get("batches", []):
             folder = batch.get("run_dir")
@@ -237,6 +242,10 @@ def collect_details(project: object, plan: dict, represented: dict, lineage: dic
     if runs:
         tables["plan_revisions"], tables["stage_history"] = runs
         tables["cleanup_history"] = [r for r in runs[1] if "cleanup" in r.get("stage", "").lower() or r.get("deleted_files", 0)]
+        updates = read_section("Lite update summaries", lambda: update_tables(
+            project, plan, runs[0], tables["nasa_searches"], cloud, represented, lineage))
+        if updates:
+            tables.update(updates)
     def register() -> dict:
         from swotflow.consolidation.register import ReplacementRegister, default_path
         collection = project.config.get("destination_parent", "")

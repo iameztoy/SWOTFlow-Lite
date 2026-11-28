@@ -30,6 +30,7 @@ def collection_lineage(project: object) -> dict:
         memberships = {(row["asset_id"], row["filename"]) for row in represented}
         ingestions, pixels = store.ingestions(), store.cloud_receipts()
         observed_sources = {}
+        asset_source_digests = {}
         for asset in inventory["assets"]:
             receipt = ingestions.get(asset["id"], {})
             pixel = pixels.get(asset["id"], {})
@@ -38,6 +39,7 @@ def collection_lineage(project: object) -> dict:
                        and pixel.get("asset_fingerprint") == digest(snapshot_asset(asset)) else {})
             if sources:
                 observed_sources.update(sources)
+                asset_source_digests[asset["id"]] = digest(sources)
                 known.add(asset["id"])
                 memberships.update((asset["id"], name) for name in sources)
         owners = {}
@@ -49,7 +51,7 @@ def collection_lineage(project: object) -> dict:
         return {"status": "current" if recent(inventory.get("finished_utc")) else "stale",
                 "unresolved_assets": [row for row in unresolved if row["asset_id"] not in known],
                 "conflicts": conflicts,
-                "observed_sources": observed_sources,
+                "observed_sources": observed_sources, "asset_source_digests": asset_source_digests,
                 "checked_at": inventory.get("finished_utc", "")}
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"status": "invalid", "unresolved_assets": [], "conflicts": [], "checked_at": "",
@@ -136,6 +138,6 @@ def snapshot(project: object) -> dict:
             "empty_catalogue_windows":[s for s in plan.get("scans",[]) if s["preferred_files"]==0],
             "project_inputs_complete":inputs_complete, "complete":complete,
             "status":"not_planned" if not plan else "plan_required" if not details["scope_matches"] or any(t["state"]=="plan_required" for t in details["tiles"]) else "no_available_acquisitions" if not expected else "ee_verified" if complete else "collection_review_required" if inputs_complete else "incomplete",
-            "collection_lineage":lineage,
+            "collection_lineage":{k:v for k,v in lineage.items() if k != "asset_source_digests"},
             "conflicts":conflicts,
             "note":"EE values reflect recorded verification; use Sync EE for a fresh remote check. Local-only processing is not EE completion."}
