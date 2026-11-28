@@ -24,6 +24,7 @@ from swotflow_lite.statistics_ui import StatisticsPanel
 from swotflow_lite.statistics_details import requested_scope, nasa_search_details, export_statistics
 from swotflow_lite.grouping import LABELS, EXACT, WINDOWS
 from swotflow_lite.zone_ui import ZonePanel
+from swotflow_lite.run_progress import RunProgressPanel
 
 
 class LiteApp:
@@ -59,6 +60,7 @@ class LiteApp:
         self._project_tab(); self._process_tab(); self._cloud_tab(); self._statistics_tab()
         self.status=tk.StringVar(value="Ready. No project data is stored in the application folder.")
         ttk.Label(root,textvariable=self.status,wraplength=1080).pack(fill="x",padx=12,pady=5)
+        self.run_progress = RunProgressPanel(root)
         self.log=tk.Text(root,height=9,wrap="word",state="disabled"); self.log.pack(fill="both",padx=12,pady=(0,8))
         root.protocol("WM_DELETE_WINDOW",self.close); root.after(150,self.drain)
         self.notebook.bind("<<NotebookTabChanged>>",self.statistics_selected)
@@ -203,7 +205,7 @@ class LiteApp:
             "NASA sign-in", lambda _: authenticate(strategy="interactive", persist=False), save=False, needs_project=False))
         self.button(self.process_actions, "Catalogue / plan", self.catalogue_plan)
         self.button(self.process_actions, "Start / Resume", lambda: self.launch(
-            "Processing", lambda p: runner.run(p, self.stop, self.emit), cloud=self.mode.get() == "automatic"))
+            "Processing", lambda p: runner.run(p, self.stop, self.emit, on_progress=self.report_progress), cloud=self.mode.get() == "automatic"))
         ttk.Button(self.process_actions, text="Stop after current stage", command=self.stop.set).pack(side="left")
 
     def catalogue_plan(self) -> None:
@@ -211,7 +213,7 @@ class LiteApp:
         auto_start = self.start_after_plan.get()
 
         def plan_and_maybe_run(project: object) -> str:
-            plan = planner.build_plan(project, self.emit)
+            plan = planner.build_plan(project, self.emit, on_progress=self.report_progress)
             if not plan["batches"]:
                 return "Catalogue plan saved. No acquisitions to process for the selected scope."
             if self.stop.is_set():
@@ -219,7 +221,7 @@ class LiteApp:
             if not auto_start:
                 return "Catalogue plan saved. Select Start / Resume when ready."
             self.events.put(("stage", "Catalogue plan saved. Starting processing in the selected mode."))
-            runner.run(project, self.stop, self.emit)
+            runner.run(project, self.stop, self.emit, on_progress=self.report_progress)
             return "Processing stopped. Resume keeps saved progress." if self.stop.is_set() else (
                 "Processing finished. Review batch results in Statistics.")
 
@@ -319,6 +321,8 @@ class LiteApp:
 
     def apply(self, project: object) -> None:
         """Populate controls without changing persistent project data."""
+        self.run_progress.clear()
+        self.run_progress.pack_forget()
         self.project=project;c=project.config;l=c["lite"];cloud=c.get("cloud_upload",{})
         values={"tiles":", ".join(c["download"].get("utm_tiles",[])),"start":c["download"].get("start_date",""),"end":c["download"].get("end_date",""),
             "gdal":c["gdal"]["python"],"destination":c.get("destination_parent",""),"cloud_project":cloud.get("project",""),"bucket":cloud.get("bucket",""),
@@ -499,6 +503,8 @@ class LiteApp:
         self.update_grouping_lock()
         for button in self.buttons:button.configure(state="disabled")
         self.status.set(label+" running…")
+        self.run_progress.pack(fill="x", padx=12, pady=(0, 4), before=self.log)
+        self.run_progress.start(label)
         def background() -> None:
             try:
                 result = task(project)
@@ -507,6 +513,9 @@ class LiteApp:
             except Exception as exc:
                 self.events.put(("error",str(exc)))
         threading.Thread(target=background,daemon=False).start()
+
+    def report_progress(self, snapshot) -> None:
+        self.events.put(("progress", snapshot))
 
     def emit(self, text: str) -> None:
         self.events.put(("log",str(text)))
@@ -523,12 +532,17 @@ class LiteApp:
                         elif kind=="nasa_result":self.statistics_panel.show_search(payload)
                         else:self.statistics_panel.clear("Statistics unavailable: "+payload+". Processing was not stopped; refresh to retry.")
                     if self.stats_pending:self.refresh_statistics()
+                elif kind == "progress":
+                    self.run_progress.update_work(value)
                 elif kind=="plan":self.vars["manual_plan"].set(value)
                 else:
                     self.log.configure(state="normal");self.log.insert("end",value+"\n");self.log.see("end");self.log.configure(state="disabled")
+                    if kind == "log":
+                        self.run_progress.activity(value)
                     if kind == "stage":
                         self.status.set(value)
                     if kind in {"done","error"}:
+                        self.run_progress.finish()
                         self.busy=False;self.active_project=None;self.status.set(value)
                         self.update_grouping_lock()
                         for button in self.buttons:button.configure(state="normal")

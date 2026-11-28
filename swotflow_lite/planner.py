@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import date
 import hashlib
 import json
+import time
+from swotflow_lite.progress_data import Progress
 from pathlib import Path
 from typing import Callable
 
@@ -132,14 +134,14 @@ def plan_zone_batches(granules: list[DownloadGranule], *, previous: list[dict], 
     return result
 
 
-def build_plan(project: object, progress: Callable[[str], None] = lambda _: None) -> dict:
+def build_plan(project: object, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
     """Persist every NASA scan and reuse immutable batches on explicit refresh."""
     from swotflow.project.lock import automation_lock
     with lite_lock(project.root), automation_lock(project.root):
-        return _build_plan(project, progress)
+        return _build_plan(project, progress, on_progress=on_progress)
 
 
-def _build_plan(project: object, progress: Callable[[str], None]) -> dict:
+def _build_plan(project: object, progress: Callable[[str], None], *, on_progress=None) -> dict:
     """Build under project locks; failed searches never replace the old plan."""
     config, root = project.config, project.root
     validate(config)
@@ -152,12 +154,20 @@ def _build_plan(project: object, progress: Callable[[str], None]) -> dict:
     batches, scans = [], []
     first, last = config["download"]["start_date"], config["download"]["end_date"]
     grouping_mode = config["mosaic"].get("grouping_mode", EXACT)
-    for token, tiles in scope_groups(config).items():
-        for year in range(int(first[:4]), int(last[:4]) + 1):
+    groups = scope_groups(config)
+    years = range(int(first[:4]), int(last[:4]) + 1)
+    search_total = len(groups) * len(years)
+    scanned = 0
+    started = time.monotonic()
+    for token, tiles in groups.items():
+        for year in years:
             start, end = max(first, f"{year}-01-01"), min(last, f"{year}-12-31")
             scope = deepcopy(config)
             scope["download"].update(start_date=start, end_date=end, utm_tiles=tiles,
                                      acquisition_start_date=start, acquisition_end_date=end)
+            if on_progress:
+                remaining = (time.monotonic() - started) * (search_total - scanned) / scanned if scanned else None
+                on_progress(Progress("Catalogue searches", scanned, search_total, f"{token} · {start} to {end}", remaining))
             progress(f"NASA catalogue: {token} ({', '.join(tiles)}), {start} to {end}")
             preview = build_download_preview(parse_config(scope, root))
             snapshot = CatalogHistory(root/"00_logs/nasa_catalog_history.sqlite3").snapshot(preview.history_scan_id)
@@ -185,6 +195,7 @@ def _build_plan(project: object, progress: Callable[[str], None]) -> dict:
                 scans.append({"tile": tile, "start": start, "end": end, "scan_id": preview.history_scan_id,
                               "preferred_files": sum(source_tile(g.file_name)==tile for g in preview.selected_granules),
                               "all_candidates": sum(source_tile(g.file_name)==tile for g in preview.granules)})
+            scanned += 1
     if grouping_mode == HEMISPHERE:
         protect_started_groups(old, batches)
     plan = {"schema_version": 1, "science": signature,
@@ -197,4 +208,6 @@ def _build_plan(project: object, progress: Callable[[str], None]) -> dict:
         archive = root/"00_logs/lite_plan_history"/(hashlib.sha256(json.dumps(old,sort_keys=True).encode()).hexdigest()+".json")
         write_json(archive, old)
     write_json(path, plan)
+    if on_progress:
+        on_progress(Progress("Catalogue searches", scanned, search_total, "Plan saved"))
     return plan

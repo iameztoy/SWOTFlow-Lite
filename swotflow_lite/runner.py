@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
+from swotflow_lite.progress_data import BatchProgress
 import threading
 from typing import Callable
 
@@ -140,7 +141,7 @@ def sync_and_cleanup(project: object, progress: Callable[[str], None] = lambda _
                 progress("; ".join(errors[:3]))
 
 
-def run(project: object, stop: threading.Event, progress: Callable[[str], None] = lambda _: None) -> dict:
+def run(project: object, stop: threading.Event, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
     """Resume batches while preserving the existing per-stage durable checkpoints."""
     config = project.config
     validate(config, cloud=config["lite"]["mode"] == "automatic")
@@ -154,6 +155,10 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
         raise ValueError("Scope/scientific settings changed. Refresh the plan before Resume.")
     automatic = config["lite"]["mode"] == "automatic"
     overlapping = overlap.enabled(config)
+    meter = BatchProgress(plan["batches"], automatic, on_progress) if on_progress else None
+    watch = {"on_verified": meter.verified} if meter else {}
+    if meter:
+        meter.display("Checking saved work and EE receipts" if automatic else "Checking saved work")
     # A project-wide Lite lock prevents a second controller changing batch state.
     with lite_lock(project.root):
         if automatic:
@@ -163,14 +168,19 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 progress("Stopped between batches; Resume preserves completed stages.")
                 break
             represented = verified_sources(project)
+            if meter and batch_number == 1:
+                meter.verified({b["id"] for b in plan["batches"] if batch_verified(b, represented)
+                                or (not automatic and b["state"] == "locally_ready")})
             if batch_verified(batch, represented):
                 batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
                 write_json(path, plan)
+                if meter:
+                    meter.complete(batch)
                 continue
             if overlapping:
-                if not overlap.wait_for_room(project, plan, stop, progress, current=batch["id"]):
+                if not overlap.wait_for_room(project, plan, stop, progress, current=batch["id"], **watch):
                     break
-                represented, rows = overlap.refresh(project, plan)
+                represented, rows = overlap.refresh(project, plan, **watch)
                 if batch_verified(batch, represented) or overlap.submitted(batch, represented, rows):
                     continue
             if batch["state"] == "locally_ready" and not automatic:
@@ -185,7 +195,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
             problem = "" if recovery_ready else storage_problem(project, batch)
             if problem and overlapping and overlap.active_batches(plan, cloud_rows(project)):
                 progress("Local storage limit: waiting for recorded ingestions and guarded cleanup before preparing more data.")
-                if not overlap.wait_for_room(project, plan, stop, progress, drain=True):
+                if not overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                     break
                 problem = storage_problem(project, batch)
             if problem:
@@ -205,6 +215,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 run_id=batch["id"]+"_"+mode, run_dir=folder, refresh_cmr=True, process_by_year=True)
             state_path = folder/"automation_run.json"
             previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
+            if meter:
+                meter.starting(batch, batch_number, batch["state"] == "pending" and previous is None and not batch.get("run_dir"))
             batch.update(state="running", run_dir=str(folder), run_mode=mode, detail="")
             write_json(path, plan)
             progress(f"Batch {batch_number}/{len(plan['batches'])}: {batch['tile']} "
@@ -229,13 +241,15 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 batch.update(state="attention", detail=str(exc))
                 progress(f"Batch retained for review: {exc}")
             write_json(path, plan)
+            if meter and (batch["state"] == "ee_verified" or (not automatic and batch["state"] == "locally_ready")):
+                meter.complete(batch)
             if batch["state"] in {"paused", "storage_pause"}:
                 break
         else:
             if overlapping and not stop.is_set():
-                if overlap.wait_for_room(project, plan, stop, progress, drain=True):
+                if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                     sync_and_cleanup(project, progress)
-                    overlap.refresh(project, plan)
+                    overlap.refresh(project, plan, **watch)
                     complete = bool(plan["batches"]) and all(b["state"] == "ee_verified" for b in plan["batches"])
                     plan["pipeline"].update(state="complete" if complete else "attention",
                         detail="All planned sources verified in EE." if complete else "Some batches require review; no pending or failed files were discarded.")

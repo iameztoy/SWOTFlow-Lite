@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.5.2 — setup and workflow
+# SWOTFlow Lite v0.5.3 — setup and workflow
 
 ## First installation
 
@@ -39,6 +39,12 @@ Use a **new empty collection for a new Lite project**. To extend an existing col
 5. Catalogue / plan queries both official NASA catalogues and records every candidate and preferred-version selection. Review the expected batches. Refresh the plan when extending dates/tiles or reconciling publication changes.
 6. To continue directly after planning, check **Start / Resume automatically after a successful catalogue plan** before clicking **Catalogue / plan**. This is off by default and saved per project. A successful, nonempty plan starts the selected processing mode. A failed plan or a stop request during planning prevents the handoff. Reopening a project requires a new click on Catalogue / plan or Start / Resume.
 7. Start / Resume reuses recorded work. Stop after current stage retains checkpoints; sudden shutdown also retains completed receipts. Changing workers/cleanup is supported on Resume; source/scientific/destination changes are not silently accepted.
+
+## Reading run progress
+
+The bar above the log stays visible across tabs. During catalogue planning it counts completed grid/year searches. On Start / Resume it switches to mosaics in batches that reached the selected endpoint. For local preparation this includes prepared and EE-verified batches. For automatic processing it counts batches with confirmed EE source coverage. A submitted task can therefore remain pending after the local stage finishes. The stage line shows the active batch, grid and operation. A smaller bar appears for stages that provide a numeric counter.
+
+Elapsed time covers the current operation. The remaining-time estimate covers the phase shown and updates at completion checkpoints. Processing needs a newly started batch to reach its endpoint before the first estimate. Previously finished batches count towards progress without contributing to the timing sample. During the first batch, after a pause, or with unknown Cloud work, elapsed time and the stage are usually the most useful indicators. Batch sizes and EE queue times can vary. Statistics provides the detailed source and verification records.
 
 ## Selecting your tiles
 

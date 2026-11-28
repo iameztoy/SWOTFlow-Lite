@@ -100,7 +100,7 @@ class LiteAppTests(unittest.TestCase):
                     thread.call_args.kwargs["target"]()
                     planned_project = plan.call_args.args[0]
                     self.assertEqual(planned_project.config["lite"]["mode"], route)
-                    resume.assert_called_once_with(planned_project, self.app.stop, self.app.emit)
+                    resume.assert_called_once_with(planned_project, self.app.stop, self.app.emit, on_progress=self.app.report_progress)
                     self.assertIs(resume.call_args.args[0], planned_project)
                     self.app.drain()
                 restored = model.open_project(self.project.root)

@@ -1026,7 +1026,11 @@ def run_subprocess_stage(
                 if message.startswith("GEEUP_PROGRESS\t"):
                     parts = message.split("\t", 4)
                     if len(parts) == 5:
-                        display_message = parts[4]
+                        current, total = parts[2:4]
+                        if current.isdigit() and total.isdigit() and int(total) > 0:
+                            display_message = f"[{current}/{total}] {parts[4]}"
+                        else:
+                            display_message = parts[4]
                 progress_callback(tile, stage, "running", display_message)
         return_code = process.wait()
     return return_code, "\n".join(output_tail)
@@ -1131,7 +1135,7 @@ def execute_download_result(
                 log_handle.write(f"GEEUP_PROGRESS\tdownload\t{current}\t{total}\t{progress_message}\n")
                 log_handle.flush()
                 if progress_callback is not None:
-                    progress_callback(tile, "download", "running", progress_message)
+                    progress_callback(tile, "download", "running", f"[{current}/{total}] {progress_message}" if total > 0 else progress_message)
 
             result = run_download(
                 download_config,

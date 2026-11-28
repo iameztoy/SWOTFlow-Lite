@@ -1,5 +1,10 @@
 # Release history
 
+## 0.5.3 - 28 November 2026
+
+- Show progress above the shared log during catalogue searches and processing. Stage counters use existing worker events. Overall processing progress credits complete local batches or confirmed EE coverage according to the selected route.
+- Show elapsed time and a checkpoint-based estimate for the current phase. Resume credits prior work and excludes it from the estimate. Unknown-duration operations show activity until they return.
+
 ## 0.5.2 - 28 November 2026
 
 - Add a project preference in Process to start the selected workflow after a successful catalogue plan. The default lets the user review the plan first.

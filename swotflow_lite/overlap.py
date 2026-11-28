@@ -69,15 +69,18 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
                 context['cleaned'] = verified
 
 
-def refresh(project: object, plan: dict) -> tuple[dict, list[dict]]:
+def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, list[dict]]:
     """Persist completion only from the same source evidence used by Statistics."""
     from swotflow_lite import runner
     represented, conflicts = runner.verified_source_evidence(project)
     rows = runner.cloud_rows(project)
     if conflicts:
         raise ValueError("Conflicting source ownership in EE; retain files and review before continuing.")
+    confirmed = set() if on_verified else None
     for batch in plan["batches"]:
         if runner.batch_verified(batch, represented):
+            if confirmed is not None:
+                confirmed.add(batch["id"])
             batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
         elif submitted(batch, represented, rows):
             batch.update(state="ee_pending", detail="EE tasks recorded; local and bucket files retained until verified.")
@@ -85,20 +88,23 @@ def refresh(project: object, plan: dict) -> tuple[dict, list[dict]]:
             batch.update(state="attention", detail="EE ingestion remains incomplete; retained files and task errors are available for Resume.")
     plan.setdefault("pipeline", {}).update(pending_batches=len(active_batches(plan, rows)))
     write_json(project.root/"00_logs/lite_plan.json", plan)
+    if on_verified:
+        on_verified(confirmed)
     return represented, rows
 
 
-def wait_for_room(project: object, plan: dict, stop, progress, *, current: str = "", drain: bool = False) -> bool:
+def wait_for_room(project: object, plan: dict, stop, progress, *, current: str = "", drain: bool = False, on_verified=None) -> bool:
     """Wait interruptibly at the bound or at run end; timeout never means completion."""
     execution = project.config.get("execution", {})
     deadline = time.monotonic() + max(1, float(execution.get("wait_timeout_minutes", 720))) * 60
     interval = max(5, float(execution.get("task_poll_seconds", 20)))
     limit = int(project.config["lite"].get("max_pending_batches", 2))
     announced = False
+    watch = {"on_verified": on_verified} if on_verified else {}
     context: dict = {}
     while not stop.is_set():
         reconcile(project, progress, context=context)
-        _, rows = refresh(project, plan)
+        _, rows = refresh(project, plan, **watch)
         pending = active_batches(plan, rows) - ({current} if current else set())
         if not pending or (not drain and len(pending) < limit):
             plan["pipeline"].update(state="ready", detail="")

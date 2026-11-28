@@ -1,6 +1,6 @@
-# SWOTFlow Lite v0.5.2
+# SWOTFlow Lite v0.5.3
 
-**v0.5.2 adds optional automatic Start / Resume after Catalogue / plan.** Tick the checkbox in Process before planning to continue directly into your selected local or automatic workflow. Leave it clear to review the plan first. Choose grouping in Project. Process shows compression, processing mode and the run controls for either grouping. Cloud holds your project ID, bucket, collection and transfer settings. See the [setup guide](docs/lite-setup.md), [batch and worker settings](docs/batch-overlap.md) and [lossless compression options](docs/mosaic-compression.md).
+**v0.5.3 adds a progress bar above the log on every tab.** During catalogue planning it counts completed searches. During processing it shows the current stage, mosaics in completed batches, elapsed time and a rough remaining-time estimate when available. Tick the checkbox in Process before planning to continue directly into your selected local or automatic workflow. Leave it clear to review the plan first. Choose grouping in Project. Process shows compression, processing mode and the run controls for either grouping. Cloud holds your project ID, bucket, collection and transfer settings. See the [setup guide](docs/lite-setup.md), [batch and worker settings](docs/batch-overlap.md) and [lossless compression options](docs/mosaic-compression.md).
 
 A separate desktop application for native 100 m SWOT processing and ordinary Earth Engine ingestion through Google Cloud Storage. GeeUp remains a separate application.
 
