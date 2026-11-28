@@ -194,13 +194,37 @@ class LiteApp:
                   wraplength=740).grid(row=10, column=0, columnspan=2, sticky="w", pady=5)
         self.toggle_advanced()
 
+        self.start_after_plan = tk.BooleanVar(value=False)
+        start_option = ttk.Checkbutton(self.process_actions, text="Start / Resume automatically after a successful catalogue plan",
+                                       variable=self.start_after_plan)
+        start_option.pack(side="top", anchor="w", pady=(0, 4))
+        self.buttons.append(start_option)
         self.button(self.process_actions, "Authenticate NASA", lambda: self.launch(
             "NASA sign-in", lambda _: authenticate(strategy="interactive", persist=False), save=False, needs_project=False))
-        self.button(self.process_actions, "Catalogue / plan", lambda: self.launch(
-            "NASA catalogue planning", lambda p: planner.build_plan(p, self.emit)))
+        self.button(self.process_actions, "Catalogue / plan", self.catalogue_plan)
         self.button(self.process_actions, "Start / Resume", lambda: self.launch(
             "Processing", lambda p: runner.run(p, self.stop, self.emit), cloud=self.mode.get() == "automatic"))
         ttk.Button(self.process_actions, text="Stop after current stage", command=self.stop.set).pack(side="left")
+
+    def catalogue_plan(self) -> None:
+        """Use the normal planner and Resume path in one project operation."""
+        auto_start = self.start_after_plan.get()
+
+        def plan_and_maybe_run(project: object) -> str:
+            plan = planner.build_plan(project, self.emit)
+            if not plan["batches"]:
+                return "Catalogue plan saved. No acquisitions to process for the selected scope."
+            if self.stop.is_set():
+                return "Catalogue plan saved. Stop requested. Use Start / Resume when ready."
+            if not auto_start:
+                return "Catalogue plan saved. Select Start / Resume when ready."
+            self.events.put(("stage", "Catalogue plan saved. Starting processing in the selected mode."))
+            runner.run(project, self.stop, self.emit)
+            return "Processing stopped. Resume keeps saved progress." if self.stop.is_set() else (
+                "Processing finished. Review batch results in Statistics.")
+
+        self.launch("NASA catalogue planning", plan_and_maybe_run, cloud=auto_start and self.mode.get() == "automatic",
+                    completion_message=True)
 
     def toggle_advanced(self) -> None:
         if self.advanced_visible.get():
@@ -311,6 +335,7 @@ class LiteApp:
         self.vars["manual_plan"].set(""); self.mode.set(l["mode"])
         self.intermediate.set(l["cleanup_intermediates"]);self.mosaic_cleanup.set(l["cleanup_mosaics"])
         self.cloud_cleanup.set(cloud.get("delete_after_verification",True))
+        self.start_after_plan.set(l.get("start_after_plan", False))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
         self.title.set(f"SWOTFlow Lite v{__version__} — {project.root}")
         self.stats_generation+=1;self.statistics_panel.clear()
@@ -332,6 +357,7 @@ class LiteApp:
             c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
+            c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
             from swotflow_lite.overlap import completion_mode, enabled
             c["upload"]["completion_mode"] = completion_mode(c)
@@ -455,7 +481,8 @@ class LiteApp:
                 self.status.set("Complete Statistics exported to "+str(path))
             except OSError as exc:messagebox.showerror("Statistics export",str(exc),parent=self.root)
 
-    def launch(self, label: str, task: object, *, save: bool=True, needs_project: bool=True, cloud: bool=False) -> None:
+    def launch(self, label: str, task: object, *, save: bool=True, needs_project: bool=True, cloud: bool=False,
+               completion_message: bool=False) -> None:
         """Run an operation on frozen settings and report progress to the GUI."""
         if self.busy:return
         if needs_project and not self.project:
@@ -474,8 +501,9 @@ class LiteApp:
         self.status.set(label+" running…")
         def background() -> None:
             try:
-                task(project)
-                self.events.put(("done",label+" finished. Review pending/attention counts."))
+                result = task(project)
+                message = result if completion_message else label+" finished. Review pending/attention counts."
+                self.events.put(("done", message))
             except Exception as exc:
                 self.events.put(("error",str(exc)))
         threading.Thread(target=background,daemon=False).start()
@@ -498,6 +526,8 @@ class LiteApp:
                 elif kind=="plan":self.vars["manual_plan"].set(value)
                 else:
                     self.log.configure(state="normal");self.log.insert("end",value+"\n");self.log.see("end");self.log.configure(state="disabled")
+                    if kind == "stage":
+                        self.status.set(value)
                     if kind in {"done","error"}:
                         self.busy=False;self.active_project=None;self.status.set(value)
                         self.update_grouping_lock()

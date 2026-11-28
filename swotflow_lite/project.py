@@ -18,7 +18,7 @@ from swotflow.earthengine.cloud.config import CloudConfig
 
 LITE_DEFAULTS = {"schema_version": 1, "batch_mosaics": 50, "batch_source_gib": 2.0,
                  "max_prepared_gib": 20.0, "min_free_gib": 10.0, "zone_batch_window": "adaptive",
-                 "mode": "prepare", "cleanup_intermediates": True, "cleanup_mosaics": True,
+                 "mode": "prepare", "start_after_plan": False, "cleanup_intermediates": True, "cleanup_mosaics": True,
                  "overlap_ee_ingestion": False, "max_pending_batches": 2}
 
 

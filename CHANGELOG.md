@@ -1,5 +1,10 @@
 # Release history
 
+## 0.5.2 - 28 November 2026
+
+- Add a project preference in Process to start the selected workflow after a successful catalogue plan. The default lets the user review the plan first.
+- Both mosaic groupings and processing modes use the existing Resume controller and its checkpoints. An empty or failed plan or a stop requested during planning suppresses the automatic start.
+
 ## 0.5.1 - 28 November 2026
 
 - Merge Process and Process Zones. Project owns grouping, and Process puts lossless compression and processing mode at the top. Run controls stay visible while scrolling.

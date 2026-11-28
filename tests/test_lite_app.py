@@ -83,6 +83,54 @@ class LiteAppTests(unittest.TestCase):
         self.app.drain()
         self.assertFalse(self.app.busy)
 
+    def test_catalogue_autostart_uses_one_worker_and_the_selected_route(self):
+        prepared = {"batches": [{"id": "example"}]}
+        for route in ("prepare", "automatic"):
+            with self.subTest(route=route):
+                self.app.mode.set(route)
+                self.app.vars["cloud_project"].set("sample-project")
+                self.app.start_after_plan.set(True)
+                with (mock.patch("swotflow_lite.app.planner.build_plan", return_value=prepared) as plan,
+                     mock.patch("swotflow_lite.app.runner.run") as resume,
+                     mock.patch("swotflow_lite.app.threading.Thread") as thread):
+                    self.app.catalogue_plan()
+                    self.app.catalogue_plan()
+                    thread.assert_called_once()
+                    self.app.mode.set("automatic" if route == "prepare" else "prepare")
+                    thread.call_args.kwargs["target"]()
+                    planned_project = plan.call_args.args[0]
+                    self.assertEqual(planned_project.config["lite"]["mode"], route)
+                    resume.assert_called_once_with(planned_project, self.app.stop, self.app.emit)
+                    self.assertIs(resume.call_args.args[0], planned_project)
+                    self.app.drain()
+                restored = model.open_project(self.project.root)
+                self.app.apply(restored)
+                self.assertTrue(self.app.start_after_plan.get())
+
+    def test_plan_only_cancellation_empty_and_failed_catalogue_do_not_start(self):
+        del self.project.config["lite"]["start_after_plan"]
+        self.app.apply(self.project)
+        self.assertFalse(self.app.start_after_plan.get())
+        for reason in ("plan only", "stop", "empty", "error"):
+            with self.subTest(reason=reason):
+                self.app.start_after_plan.set(reason != "plan only")
+                with (mock.patch("swotflow_lite.app.planner.build_plan") as plan,
+                     mock.patch("swotflow_lite.app.runner.run") as resume,
+                     mock.patch("swotflow_lite.app.threading.Thread") as thread,
+                     mock.patch("swotflow_lite.app.messagebox.showerror") as showerror):
+                    plan.return_value = {"batches": [] if reason == "empty" else [{"id": "example"}]}
+                    if reason == "error":
+                        plan.side_effect = ValueError("Incomplete NASA scan")
+                    self.app.catalogue_plan()
+                    if reason == "stop":
+                        self.app.stop.set()
+                    thread.call_args.kwargs["target"]()
+                    self.app.drain()
+                    plan.assert_called_once()
+                    resume.assert_not_called()
+                    self.assertEqual(showerror.call_count, int(reason == "error"))
+                    self.assertFalse(self.app.busy)
+
     def test_invalid_number_cannot_partially_save_project(self):
         before = (self.project.root/'project.yaml').read_bytes()
         self.app.vars['transfers'].set('not a number')
