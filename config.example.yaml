@@ -396,7 +396,7 @@ cloud_upload:
   project: ""
   bucket: ""
   prefix: "swotflow-staging"
-  staging_limit_gib: 50
+  staging_limit_gib: 3
   delete_after_verification: true
   chunk_mib: 16
   # Independent of upload.max_active_ingestions; existing projects default to 1.

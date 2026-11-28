@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.5.3 setup</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}a{color:#12608a}</style><h1>SWOTFlow Lite v0.5.3</h1><p><a href="cloud-upload-setup.html">Google Cloud setup</a> · <a href="batch-overlap.html">Batch overlap and worker tuning</a> · <a href="mosaic-compression.md">Mosaic compression</a></p><pre># SWOTFlow Lite v0.5.3 — setup and workflow
+<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.5.4 setup</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}a{color:#12608a}</style><h1>SWOTFlow Lite v0.5.4</h1><p><a href="cloud-upload-setup.html">Google Cloud setup</a> · <a href="batch-overlap.html">Batch overlap and worker tuning</a> · <a href="mosaic-compression.md">Mosaic compression</a></p><pre># SWOTFlow Lite v0.5.4 — setup and workflow
 
 ## First installation
 
@@ -93,6 +93,8 @@ After changing a window or batch limits, run **Catalogue / plan zones** to apply
 ## Fully automatic route
 
 The app completes a bounded local batch, then transfers mosaics to the bucket. It starts EE ingestion for completed files while other files transfer, verifies the EE metadata and source revision, and removes exact owned staging copies. With local mosaic cleanup enabled, it removes the corresponding TIFFs and sidecars before proceeding. Failed copies remain recorded and protected. Another batch cannot start if retained files or estimated processing headroom exceed the configured disk limits.
+
+New projects start with a 3 GiB automatic staging cap unless you have set a personal default. Change it in Cloud. Process controls the separate local source batch size.
 
 Start with two Cloud transfers and two EE ingestions. You can configure 1 to 16 concurrent Cloud transfers. Throughput depends on your connection. The staging cap includes tracked reservations and failed retained copies. The app must be running for its verification/deletion work; already submitted EE tasks can continue while the computer is off. On return, Sync EE and Resume catch up.
 

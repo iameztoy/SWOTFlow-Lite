@@ -63,12 +63,23 @@ class GroupingTests(unittest.TestCase):
     def test_project_default_and_existing_exact_batch_identity_stay_unchanged(self):
         with mock.patch.object(model,'defaults_path',return_value=self.root/'absent.json'):
             other=model.create(self.root/'default','Default')
+        self.assertEqual(other.config['cloud_upload']['staging_limit_gib'], 3)
         self.assertEqual(other.config['mosaic']['grouping_mode'],g.EXACT)
         n=name();granules=[DownloadGranule('one',n,'UTM36P','2023-09-20T18:26:43Z')]
         import hashlib
         digest=hashlib.sha256(json.dumps({n:self.checksum},sort_keys=True).encode()).hexdigest()[:16]
         self.assertEqual(planner.group_batches(granules,target=50,source_gib=1,expected={n:self.checksum})[0]['id'],
                          'UTM36P_2023-09-20_'+digest)
+
+    def test_new_project_respects_partial_and_explicit_cloud_defaults(self):
+        profile = self.root / 'defaults.json'
+        for label, cloud, expected in [('partial', {'prefix': 'staging'}, 3),
+                                       ('custom', {'staging_limit_gib': 7}, 7)]:
+            with self.subTest(label=label):
+                profile.write_text(json.dumps({'cloud_upload': cloud}), encoding='utf-8')
+                with mock.patch.object(model, 'defaults_path', return_value=profile):
+                    project = model.create(self.root / label, label)
+                self.assertEqual(project.config['cloud_upload']['staging_limit_gib'], expected)
 
     def test_expansion_never_silently_replaces_a_started_shared_mosaic(self):
         old=deepcopy(self.batch);old.update(state='ee_verified')

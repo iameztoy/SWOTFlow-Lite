@@ -1,5 +1,9 @@
 # Release history
 
+## 0.5.4 - 28 November 2026
+
+- Use 3 GiB as the automatic Cloud staging cap for newly created Lite projects, including installations with no personal defaults or a partial Cloud profile. Existing project settings and explicit personal caps take precedence. The local processing batch has its own limit.
+
 ## 0.5.3 - 28 November 2026
 
 - Show progress above the shared log during catalogue searches and processing. Stage counters use existing worker events. Overall processing progress credits complete local batches or confirmed EE coverage according to the selected route.

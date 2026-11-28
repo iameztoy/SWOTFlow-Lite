@@ -56,6 +56,7 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     if root.resolve().is_relative_to(APP_ROOT.resolve()):
         raise ValueError("Choose a data folder outside the application checkout.")
     base = yaml.safe_load((APP_ROOT / "config.example.yaml").read_text(encoding="utf-8"))
+    staging_default = base["cloud_upload"]["staging_limit_gib"]
     personal = json.loads(defaults_path().read_text(encoding="utf-8")) if defaults_path().exists() else {}
     base.update({k: deepcopy(v) for k, v in personal.items() if k in {"cloud_upload", "destination_parent", "gdal"}})
     base.setdefault("upload", {}).update(backend="gcs", completion_mode="wait_for_ee", max_active_ingestions=2,
@@ -65,7 +66,9 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     project.config["lite"] = deepcopy(LITE_DEFAULTS)
     project.config["mosaic"]["compression"] = "zstd"
     project.config["upload"].update(base["upload"])
-    project.config.setdefault("cloud_upload", {}).setdefault("concurrent_uploads", 2)
+    cloud = project.config.setdefault("cloud_upload", {})
+    cloud.setdefault("concurrent_uploads", 2)
+    cloud.setdefault("staging_limit_gib", staging_default)
     project.config["automation"].update(include_upload=False, process_by_year=True)
     save_project(project)
     return project
