@@ -5,7 +5,7 @@ import re
 from urllib.parse import parse_qs, quote, urlparse
 import requests
 
-from swotflow.earthengine.cloud.auth import SCOPES, STORAGE_SCOPE, browser_credentials
+from swotflow.earthengine.cloud.auth import browser_credentials
 
 class CloudHTTPError(RuntimeError):
     def __init__(self, action, status):
@@ -36,18 +36,11 @@ def file_checksums(path):
 
 class GoogleTransport:
     def __init__(self, config, credentials=None, http=None, ee_module=None):
-        import google.auth
         from google.auth.transport.requests import AuthorizedSession
         import ee
         self.config = config
         if credentials is None:
-            if config.auth_mode == "service_account":
-                from swotflow.earthengine.cloud.service_key import credentials_for_project
-                credentials = credentials_for_project(config.project)
-            elif config.auth_mode == "browser":
-                credentials = browser_credentials(config.project)
-            else:
-                credentials, _ = google.auth.default(scopes=list(SCOPES))
+            credentials = browser_credentials(config.project)
         self.http = http or AuthorizedSession(credentials)
         self.ee = ee_module or ee
         self.ee.Initialize(credentials=credentials, project=config.project)
@@ -87,15 +80,9 @@ class GoogleTransport:
 
     def upload_isolated(self, row, path, secrets, progress):
         """Transfer in a worker-owned HTTP/auth session; never write project state."""
-        import google.auth
         from google.auth.transport.requests import AuthorizedSession
-        if self.config.auth_mode == "service_account":
-            credentials = self.http.credentials.with_scopes([STORAGE_SCOPE])
-        elif self.config.auth_mode == "browser":
-            # Pin the account selected by the controller while keeping refresh state thread-local.
-            credentials = self.http.credentials.with_quota_project(self.config.project)
-        else:
-            credentials, _ = google.auth.default(scopes=[STORAGE_SCOPE])
+        # Pin the controller's authorized user; keep token refresh isolated per worker.
+        credentials = self.http.credentials.with_quota_project(self.config.project)
         worker = GoogleTransport.__new__(GoogleTransport)
         worker.config = self.config
         with AuthorizedSession(credentials) as session:

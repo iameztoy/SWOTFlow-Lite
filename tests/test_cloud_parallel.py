@@ -19,15 +19,16 @@ class CloudParallelTests(unittest.TestCase):
     def test_transfer_uses_isolated_credentials_and_session_without_initializing_ee(self):
         transport = GoogleTransport.__new__(GoogleTransport)
         transport.config = self.config.cloud
-        transport.http = object()
-        credentials = object()
-        with mock.patch('google.auth.default', return_value=(credentials, 'project')) as auth, \
+        transport.http = mock.Mock()
+        credentials = transport.http.credentials.with_quota_project.return_value
+        with mock.patch('google.auth.default', side_effect=AssertionError("unexpected ADC")) as auth, \
              mock.patch('google.auth.transport.requests.AuthorizedSession') as session, \
              mock.patch.object(GoogleTransport, 'upload', autospec=True, return_value='generation') as upload, \
              mock.patch('ee.Initialize') as initialize:
             result = transport.upload_isolated({'asset_id': 'test'}, self.path, self.worker.secrets, None)
         self.assertEqual(result, 'generation')
-        auth.assert_called_once_with(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+        auth.assert_not_called()
+        transport.http.credentials.with_quota_project.assert_called_once_with(self.config.cloud.project)
         session.assert_called_once_with(credentials)
         isolated = upload.call_args.args[0]
         self.assertIsNot(isolated, transport)

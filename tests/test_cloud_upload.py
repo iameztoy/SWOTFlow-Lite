@@ -175,7 +175,7 @@ class CloudWorkflowTests(unittest.TestCase):
         self.worker.advance(row)
         pending = self.worker.journal.get(self.item.asset_id)
         self.assertEqual(pending["state"], "INGESTING")
-        self.config.cloud = replace(self.config.cloud, auth_mode=method)
+        self.config.cloud = CloudConfig.from_dict({**vars(self.config.cloud), "auth_mode": method})
         resumed = CloudUploader(self.config, logging.getLogger("cloud-test"), assume_yes=True,
                                 transport=self.transport, secrets=MemorySecrets())
         resumed.connect()

@@ -1,6 +1,5 @@
-"""Exercise the real Storage SDK over an offline HTTP adapter and synthetic IAM credentials."""
+"""Exercise the real Storage SDK over an offline HTTP adapter using synthetic credentials."""
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,46 +9,10 @@ from urllib.parse import parse_qs, urlparse
 import requests
 from google.auth.credentials import AnonymousCredentials
 from google.auth.transport.requests import AuthorizedSession
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 
-from swotflow.earthengine.cloud import service_key
 from swotflow.earthengine.cloud.config import CloudConfig
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums
 from tests.test_cloud_upload import MemorySecrets
-
-
-class ServiceAccountTests(unittest.TestCase):
-    def test_select_rotate_and_missing_key_never_switch_identity(self):
-        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"LOCALAPPDATA": temp}):
-            root = Path(temp)
-            key = root / "synthetic.json"
-            signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            info = {"type": "service_account", "client_email": "fixture@example.iam.gserviceaccount.com",
-                    "token_uri": "https://oauth2.googleapis.com/token", "project_id": "example-project",
-                    "private_key": signer.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                                        serialization.NoEncryption()).decode("ascii")}
-            key.write_text(json.dumps(info), encoding="utf-8")
-            service_key.select_key("example-project", key)
-            reference = service_key._reference("example-project")
-            self.assertEqual(reference.read_text(encoding="utf-8"), str(key.resolve()))
-            config = CloudConfig("example-project", "example-bucket", auth_mode="service_account")
-            with mock.patch("google.auth.default", side_effect=AssertionError("unexpected ADC")), mock.patch("ee.Initialize") as ee:
-                controller = GoogleTransport(config)
-                self.addCleanup(controller.http.close)
-                credentials = ee.call_args.kwargs["credentials"]
-                self.assertEqual(credentials.service_account_email, info["client_email"])
-                key.unlink()
-                with self.assertRaisesRegex(ValueError, "readable Google IAM"):
-                    GoogleTransport(config)
-                with mock.patch("google.auth.transport.requests.AuthorizedSession") as sessions, \
-                     mock.patch.object(GoogleTransport, "upload", return_value="1"):
-                    controller.upload_isolated({}, None, None, None)
-                self.assertIs(sessions.call_args.args[0].signer, credentials.signer)
-            key.write_text(json.dumps({**info, "token_uri": "https://example.invalid/token"}), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "Google IAM"):
-                service_key.select_key("example-project", key)
-            self.assertEqual(reference.read_text(encoding="utf-8"), str(key.resolve()))
 
 
 class StorageSDKTests(unittest.TestCase):

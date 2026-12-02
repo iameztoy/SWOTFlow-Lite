@@ -27,10 +27,6 @@ from swotflow_lite.zone_ui import ZonePanel
 from swotflow_lite.run_progress import RunProgressPanel
 
 
-AUTH_LABELS = {"Service account (JSON key)": "service_account", "Browser sign-in": "browser",
-               "Existing application credentials (ADC)": "adc"}
-
-
 class LiteApp:
     """Keep GUI mutation on the main thread and one project operation at a time."""
     def __init__(self, root: tk.Tk, *, auto_statistics: bool=True) -> None:
@@ -263,10 +259,6 @@ class LiteApp:
         auth = ttk.Frame(f)
         auth.grid(row=0, column=0, columnspan=2, sticky="w", pady=6)
         ttk.Label(auth, text="Google authentication").pack(side="left", padx=(0, 8))
-        self.vars["google_auth"] = tk.StringVar(value=next(iter(AUTH_LABELS)))
-        ttk.Combobox(auth, state="readonly", width=34, values=list(AUTH_LABELS),
-                     textvariable=self.vars["google_auth"]).pack(side="left")
-        self.button(auth, "Select JSON key", self.choose_service_key)
         self.button(auth, "Sign in with Google", self.google_sign_in)
         self.button(auth, "Check Cloud access", self.check_cloud_access)
         self.project_field = self.entry("Cloud", 1, "cloud_project", "Google Cloud project ID")
@@ -301,36 +293,8 @@ class LiteApp:
                   "Switch upload routes within the same project; a separate project lacks the collection's earlier source history.",
                   wraplength=950).grid(row=14,column=0,columnspan=2,sticky="w",pady=12)
 
-    def choose_service_key(self) -> None:
-        """Remember a validated local key for this Cloud project without copying it."""
-        from swotflow.earthengine.cloud.service_key import select_key
-
-        if self.busy or not self.project:
-            return
-        project_id = self.vars["cloud_project"].get().strip()
-        error = project_id_error(project_id, self.vars["bucket"].get().strip())
-        if error:
-            messagebox.showerror("Check Cloud settings", error, parent=self.root)
-            return
-        filename = filedialog.askopenfilename(parent=self.root, title="Select a private service account key",
-                                              filetypes=[("Google service account JSON", "*.json")])
-        if not filename:
-            return
-        try:
-            key_path = Path(filename).resolve()
-            if key_path.is_relative_to(APP_ROOT.resolve()) or key_path.is_relative_to(self.project.root.resolve()):
-                raise ValueError("Keep the JSON key in a private folder outside the application and data project.")
-            select_key(project_id, key_path)
-        except (ValueError, OSError) as exc:
-            messagebox.showerror("Google authentication", str(exc) if isinstance(exc, ValueError)
-                                 else "Could not save the key location for this user.", parent=self.root)
-            return
-        self.vars["google_auth"].set("Service account (JSON key)")
-        if self.save():
-            self.status.set("Service account selected. Choose Check Cloud access to verify the destination.")
-
     def google_sign_in(self) -> None:
-        """Select browser authentication for this project when the user requests it."""
+        """Authorize the Google account used for Storage and Earth Engine on this computer."""
         from swotflow.earthengine.cloud.auth import sign_in
         if self.busy:
             return
@@ -338,10 +302,6 @@ class LiteApp:
         def authorize(project: object) -> str:
             if not sign_in(project.config["cloud_upload"]["project"], self.stop):
                 return "Google sign-in cancelled."
-            if project.config["cloud_upload"].get("auth_mode") != "browser":
-                project.config["cloud_upload"]["auth_mode"] = "browser"
-                save_project(project)
-            self.events.put(("google_authorized", None))
             return "Google sign-in saved on this computer. Choose Check Cloud access to verify the destination."
 
         self.launch("Google sign-in", authorize, cloud=True, completion_message=True)
@@ -408,7 +368,7 @@ class LiteApp:
             "gdal":c["gdal"]["python"],"destination":c.get("destination_parent",""),"cloud_project":cloud.get("project",""),"bucket":cloud.get("bucket",""),
             "transfers":cloud.get("concurrent_uploads",2),"ingestions":c["upload"].get("max_active_ingestions",2),"staging_gib":cloud.get("staging_limit_gib",3),"prefix":cloud.get("prefix","swotflow-lite"),
             "download_threads":c["download"]["threads"],"download_batch":c["download"]["batch_size"],"extract_workers":c["extract"]["workers"],"mosaic_workers":c["mosaic"]["workers"]}
-        values["google_auth"] = next(label for label, mode in AUTH_LABELS.items() if mode == cloud.get("auth_mode", "adc"))
+
         values.update({k:l[k] for k in ("batch_mosaics","batch_source_gib","max_prepared_gib","min_free_gib")})
         values['max_pending_batches']=l.get('max_pending_batches',2)
         values['compression']=COMPRESSION_LABEL_BY_VALUE[c['mosaic'].get('compression','none')]
@@ -439,9 +399,7 @@ class LiteApp:
             c["download"].update(utm_tiles=normalize_utm_tiles(v["tiles"]),start_date=v["start"],end_date=v["end"],threads=int(v["download_threads"]),batch_size=int(v["download_batch"]))
             c["extract"]["workers"]=int(v["extract_workers"]);c["mosaic"]["workers"]=int(v["mosaic_workers"])
             c["gdal"]["python"]=v["gdal"];c["destination_parent"]=v["destination"]
-            auth_mode = AUTH_LABELS[v["google_auth"]]
-            if auth_mode != "adc" or "auth_mode" in c["cloud_upload"]:
-                c["cloud_upload"]["auth_mode"] = auth_mode
+            c["cloud_upload"]["auth_mode"] = "browser"
             c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
@@ -616,9 +574,6 @@ class LiteApp:
                         elif kind=="nasa_result":self.statistics_panel.show_search(payload)
                         else:self.statistics_panel.clear("Statistics unavailable: "+payload+". Processing was not stopped; refresh to retry.")
                     if self.stats_pending:self.refresh_statistics()
-                elif kind == "google_authorized":
-                    self.project.config["cloud_upload"]["auth_mode"] = "browser"
-                    self.vars["google_auth"].set("Browser sign-in")
                 elif kind == "progress":
                     self.run_progress.update_work(value)
                 elif kind=="plan":self.vars["manual_plan"].set(value)

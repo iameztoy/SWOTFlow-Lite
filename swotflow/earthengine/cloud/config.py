@@ -24,20 +24,24 @@ class CloudConfig:
     delete_after_verification: bool = True
     chunk_mib: int = 16
     concurrent_uploads: int = 1
-    auth_mode: str = "adc"
+    auth_mode: str = "browser"
 
     @classmethod
     def from_dict(cls, data):
         values = data or {}
+        # Older project files and saved worker configurations may still name the prior sign-in route.
+        mode = values.get("auth_mode", "browser")
+        if mode in {"adc", "service_account"}:
+            mode = "browser"
         return cls(str(values.get("project", "")).strip(), str(values.get("bucket", "")).strip(),
                    str(values.get("prefix", "swotflow-staging")).strip().strip("/"),
                    float(values.get("staging_limit_gib", 50)), bool(values.get("delete_after_verification", True)),
                    int(values.get("chunk_mib", 16)), int(values.get("concurrent_uploads", 1)),
-                   str(values.get("auth_mode", "adc")))
+                   str(mode))
 
     def validate(self):
-        if self.auth_mode not in {"adc", "browser", "service_account"}:
-            raise ValueError("Choose a service account, browser sign-in or existing credentials in Cloud.")
+        if self.auth_mode != "browser":
+            raise ValueError("Choose Sign in with Google in Cloud.")
         project_error = project_id_error(self.project, self.bucket)
         if project_error:
             raise ValueError(project_error)

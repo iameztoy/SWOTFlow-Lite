@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.8.0 — setup and workflow
+# SWOTFlow Lite v0.9.0 — setup and workflow
 
 ## First installation
 
@@ -23,19 +23,7 @@ Use `-CheckOnly` with either setup command to check without installing dependenc
 
 **GDAL is separate:** Python 3.12 runs the interface, NASA catalogue/download and Cloud upload components. Extraction and mosaicking use the GDAL Python executable selected in Project; an existing validated GDAL environment on Python 3.11 can stay on 3.11. Do not point the GDAL field at a plain Python 3.12 installation without GDAL and the NetCDF driver. Setup does not alter that processing environment.
 
-For project registration, billing and a private staging bucket, follow [the Google Cloud setup guide](cloud-upload-setup.md). Lite offers two Google sign-in methods. Existing projects default to Application Default Credentials (ADC).
-
-### Use a service account without the Google Cloud CLI
-
-New Lite projects default to **Service account (JSON key)**. Upgrading an existing project preserves its authentication setting. Open the same data project to reuse its mosaics, upload requests and source history.
-
-1. In **Cloud**, enter the Google Cloud project ID, staging bucket and destination EE ImageCollection. The service account's project must be registered for Earth Engine and the API enabled.
-2. Keep the IAM JSON key in a private folder outside the application and data project. Click **Select JSON key** and select that file. Lite validates the key locally. It remembers only the file location in this OS user's settings, separately for each Google Cloud project. On another computer, select the key there. A service-account JSON supplied through `GOOGLE_APPLICATION_CREDENTIALS` is also supported when no file location has been selected.
-3. Click **Check Cloud access**. Lite checks bucket metadata, object permissions and collection readability. The account also needs permission to ingest assets. For prepared files choose **Upload ready local mosaics**. For new processing choose the **Fully automatic** route and **Start / Resume**.
-4. Prefer a dedicated, narrowly authorized service account. Ask the administrator for bucket metadata read (`storage.buckets.get`), object creation/read and object deletion when cleanup is enabled. Earth Engine needs asset/operation access in the target project and collection. The predefined **Earth Engine Resource Writer** role is `roles/earthengine.writer`. Service Usage Consumer (`serviceusage.services.use`) may also be required for the Cloud project. Check actual grants on default Compute Engine accounts; an account name alone implies no particular role. [Earth Engine service accounts](https://developers.google.com/earth-engine/guides/service_account) · [Earth Engine roles](https://cloud.google.com/iam/docs/roles-permissions/earthengine).
-5. To rotate a key, select its replacement, run the access check and disable/delete the superseded key in IAM. Treat any key shared in chat, email or source control as exposed. Keep the replacement private. [Google key management guidance](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys).
-
-Automatic transfers use `google-cloud-storage` and `Blob.upload_from_filename()` for new TIFFs. The SDK selects multipart or resumable transport by size. Lite checkpoints resumable session URLs privately and recovers acknowledged byte offsets after a restart. An interrupted small multipart transfer may resend that individual TIFF. Object creation requires the destination name to be unused. Lite checks ownership, byte count and hashes before ingestion and verifies the EE asset before cleanup. Neither authentication method requires installing the Google Cloud CLI.
+For project registration, billing and a private staging bucket, follow [the Google Cloud setup guide](cloud-upload-setup.md).
 
 ### Sign in with a Google user account
 
@@ -44,7 +32,11 @@ Automatic transfers use `google-cloud-storage` and `Blob.upload_from_filename()`
 3. Click **Check Cloud access**. This checks the configured bucket permissions and reads the destination image collection. The check submits no ingestion. Your account still needs permission to create Earth Engine assets there.
 4. Use **Start / Resume** for automatic processing, **Upload ready local mosaics** for finished local outputs, or the manual batch controls for TIFFs uploaded through Cloud Console. Reopen the same data project to resume.
 
-Browser authorization is saved privately for this OS user and Google Cloud project. On Windows the refresh credential is encrypted with Windows user protection. The project saves only the chosen method. On another computer, sign in again there. To withdraw consent, use your Google Account’s third-party connections page. If consent expires or is revoked, sign in again and Resume. Switching the selector back to **Existing application credentials (ADC)** restores the previous authentication method. Keep the existing app and credentials available if you need to return to an earlier release.
+Google signs you in on its own website and asks you to grant Lite access to Cloud and Earth Engine. When you approve, the browser sends a one-time authorization code to Lite on the same computer. Lite exchanges it for tokens and uses short-lived access tokens for both services. On Windows the refresh credential is encrypted for your OS user and stored outside the data project. The app can renew access during long runs. To withdraw consent, use your Google Account’s third-party connections page.
+
+Sign in on each computer that runs Lite. Existing projects keep their source history, pending task IDs, Statistics and cleanup records. If you previously used the CLI or a service account, choose a Google user with access to the same bucket and collection, then use Resume. A previously shared service-account key can be disabled or deleted in IAM if no other tool uses it.
+
+New automatic TIFF uploads use the official Python Storage client’s `Blob.upload_from_filename()`. Lite records resumable sessions, verifies ownership, size and checksums, and removes the staged object generation after verifying the Earth Engine asset when cleanup is enabled.
 
 Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization's approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Earth Engine receives the same metadata manifest for both upload routes.
 
@@ -131,7 +123,7 @@ Start with two Cloud transfers and two EE ingestions. You can configure 1 to 16 
 6. EE ingestion uses the same metadata manifest as automatic upload. Only after verification are the owned copy and exact manual original generation deleted. Replaced/unlisted files are retained. Local mosaic cleanup remains separately selected and uses the same evidence as automatic mode.
 7. Use Sync EE / clean verified copies to catch up, including earlier manual batches. Import status JSON files are reports, not additional batch plans.
 
-Browser uploads cannot be constrained by the app's staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid browser sign-in or ADC on the controller; personal resumable secrets are not part of project exports.
+Browser uploads cannot be constrained by the app's staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid Google browser sign-in on the controller; personal resumable secrets are not part of project exports.
 
 ## Statistics and recovery
 

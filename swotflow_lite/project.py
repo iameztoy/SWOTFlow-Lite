@@ -67,7 +67,7 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     project.config["mosaic"]["compression"] = "zstd"
     project.config["upload"].update(base["upload"])
     cloud = project.config.setdefault("cloud_upload", {})
-    cloud.setdefault("auth_mode", "service_account")
+    cloud["auth_mode"] = "browser"
     cloud.setdefault("concurrent_uploads", 2)
     cloud.setdefault("staging_limit_gib", staging_default)
     project.config["automation"].update(include_upload=False, process_by_year=True)
@@ -80,6 +80,8 @@ def open_project(root: Path) -> SWOTFlowProject:
     project = load_project(root)
     if project.config.get("lite", {}).get("schema_version") != 1:
         raise ValueError("Choose a SWOTFlow Lite project. Existing GeeUp projects remain separate; create a new Lite project.")
+    # Resolve historical credential choices in memory; opening never rewrites project history.
+    project.config.setdefault("cloud_upload", {})["auth_mode"] = "browser"
     return project
 
 

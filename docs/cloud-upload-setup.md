@@ -1,4 +1,4 @@
-# SWOTFlow v0.9.1 - Google Cloud Upload setup
+# SWOTFlow Lite v0.9.0 - Google Cloud Upload setup
 
 This guide is for the first-time setup of the optional Cloud Upload route. You prepare mosaics locally as before. SWOTFlow stages each TIFF in your private Cloud Storage bucket, starts an ordinary Earth Engine image ingestion, verifies the resulting asset and its metadata, then optionally removes the staging copy. It does not create a cloud-backed external image or change the mosaic projection.
 
@@ -62,39 +62,19 @@ Use the same account for Cloud and EE. Do not create or download a service-accou
 
 ## 7. Sign in on the computer that runs SWOTFlow
 
-**SWOTFlow Lite v0.8.0:** new projects use **Cloud → Select JSON key** for a service account. **Sign in with Google** remains available. Select **Check Cloud access** after choosing either method. Both work without the CLI commands below. See the [Lite setup guide](lite-setup.md).
-
-Install the official [Google Cloud CLI](https://docs.cloud.google.com/sdk/docs/install) for your operating system. Open a **new PowerShell window** after installation. These commands can run from any folder; replace `YOUR_PROJECT_ID`:
-
-```powershell
-gcloud init
-gcloud config set project YOUR_PROJECT_ID
-gcloud auth application-default login
-gcloud auth application-default set-quota-project YOUR_PROJECT_ID
-```
-
-A browser sign-in opens. Choose the authorised account. `application-default login` is essential: signing in to the website or only running `gcloud auth login` is not the same thing. Google stores a refresh credential locally for applications; it is not an Earthdata username/password. Never copy this credential into a project folder, report, GitHub repository or chat. To revoke it later, use `gcloud auth application-default revoke`.
-
-If your organisation uses a proxy, have IT configure the Google Cloud CLI/Python environment using its approved instructions. Do not disable TLS checks or paste proxy passwords into project YAML.
-
-[Application Default Credentials (ADC)](https://docs.cloud.google.com/docs/authentication/set-up-adc-local-dev-environment).
+Open your Lite project and select **Cloud → Sign in with Google**. Choose the account with access to the staging bucket and destination image collection. Google obtains your consent and returns authorization to Lite on this computer. Select **Check Cloud access**. The app uses that identity for Storage and Earth Engine. No Google Cloud CLI installation or JSON key is needed. See the [Lite setup guide](lite-setup.md).
 
 ## 8. Prepare a small EE destination and configure SWOTFlow
 
 For the first live pilot, create an empty **ImageCollection** in the EE Assets panel, for example `SWOTFlow_cloud_pilot`. Copy its complete asset ID. Use a separate small pilot project with a few verified mosaics; keep your production destination unchanged.
 
-In SWOTFlow:
+In Lite:
 
-1. Open the project containing your prepared mosaics and their saved source/verification history. Loose TIFFs with no matching provenance are not sufficient for this Cloud backend.
-2. In **Upload**, check the origin mosaic folder, destination collection, UTM selection, metadata and pyramiding settings. These settings are shared with Cloud Upload. Keep your existing scientific choices.
-3. Open **Cloud Upload** and select **Google Cloud Storage** as the upload method. Enter the project ID and bucket name. Keep the dedicated prefix, choose a staged-storage limit, and choose whether verified staging copies should be removed.
-4. For a small pilot, use **Wait for EE verification before next tile**. Start with **Concurrent Cloud file transfers** at one or two and **Maximum active EE ingestions** at two. The transfer setting accepts 1–8; existing projects without it retain one. These limits are separate: transfers send local bytes while EE processes completed objects. If the shared ingestion limit is zero, Cloud uses two. The staged-storage cap includes the full reserved size of in-flight uploads, so it may limit concurrency. Increase gradually only if throughput improves; more workers share the same network connection.
-5. Click **Check / preview (no uploads)**. This checks authentication, bucket permissions/settings, current EE inventory and eligible local files. It does not upload, submit or delete Cloud objects. It may refresh the project's ordinary inventory/report records.
-6. If the preview is correct, click **Upload / resume mosaics**. This starts transfers and can incur Cloud charges. Do not delete pending bucket objects manually.
+1. Open the data project containing the prepared mosaics and their source history.
+2. In **Cloud**, enter the project ID, bucket and destination ImageCollection. Check the staging cap and enable **Remove verified Cloud staging copies** if you want the temporary object removed after verification.
+3. Choose **Upload ready local mosaics** for finished TIFFs or select **Fully automatic** in Process and click **Start / Resume**. For browser transfers to the bucket, follow the manual batch instructions in the Lite guide.
 
-To reuse this setup, click **Use these upload settings for new projects**. It saves your upload method, destination, Cloud settings, completion mode, ingestion limit, pyramid policy and dry-run choice in a personal file outside the application. **New Project** applies these choices and creates local paths beneath its chosen folder. Dates/tiles and credentials are not part of the preset; review your scope. Existing projects, histories and Resume do not change. No upload starts simply because defaults were saved.
-
-SWOTFlow builds the ingestion metadata automatically: acquisition start/end times, configured SWOT properties, processing summaries and the existing revision/source digests. All original filenames and full processing history remain in the project. It uses bands `b1` and `b2` and the configured pyramid policy; it does not resample or reproject during upload.
+Earth Engine receives the acquisition times, SWOT metadata and source/revision identifiers in the ingestion manifest.
 
 [Ordinary manifest ingestion](https://developers.google.com/earth-engine/guides/image_manifest).
 
@@ -134,7 +114,7 @@ Storage cost is approximately the sum of each file's GiB multiplied by its hours
 
 ## Troubleshooting
 
-- **Credentials not found / unauthorised:** repeat the selected browser or ADC sign-in on this computer using the authorized account and confirm EE project registration.
+- **Credentials not found / unauthorised:** repeat Sign in with Google on this computer using the authorized account and confirm EE project registration.
 - **403 / permission denied:** check the roles in step 6, billing, APIs, collection access and institutional policies. Repeated retries cannot repair missing permissions.
 - **Staging cap reached:** first reconcile completed EE tasks and clean their owned staging copies. Review failures, or increase the cap deliberately if the cost/storage tradeoff is acceptable. The app retains files rather than deleting pending inputs to make space.
 - **EE task failed:** the file is not automatically assumed corrupted. Inspect the task error. Resume can reuse the staged object and create a new ingestion request only after a definitive failed operation.

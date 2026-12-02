@@ -99,7 +99,13 @@ class BrowserAuthenticationTests(unittest.TestCase):
         with mock.patch("google.auth.default") as adc, self.assertRaisesRegex(ValueError, "Sign in with Google"):
             GoogleTransport(config)
         adc.assert_not_called()
-        self.assertEqual(CloudConfig.from_dict({}).auth_mode, "adc")
+        for value in ({}, {"auth_mode": "adc"}, {"auth_mode": "service_account"}, {"auth_mode": "browser"}):
+            with self.subTest(value=value), mock.patch("google.auth.default") as fallback:
+                migrated = CloudConfig.from_dict({"project":self.project, "bucket":"bucket-example", **value})
+                self.assertEqual(migrated.auth_mode, "browser")
+                with self.assertRaisesRegex(ValueError, "Sign in with Google"):
+                    GoogleTransport(migrated)
+                fallback.assert_not_called()
 
     def test_cancelled_helper_is_reaped_without_exposing_output(self):
         stop = mock.Mock()

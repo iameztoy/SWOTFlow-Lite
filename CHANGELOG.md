@@ -1,5 +1,11 @@
 # Release history
 
+## 0.9.0 - 2 December 2026
+
+- Lite uses **Cloud → Sign in with Google** for every project. Google returns authorization to the app through a local browser callback. Windows protects the refresh credential for the signed-in OS user. Google Cloud CLI and service-account keys are no longer sign-in options in Lite.
+- Existing projects retain their catalogue, mosaics, upload journal, Statistics and cleanup receipts. A project that previously used a different identity needs a user sign-in with access to the same bucket and destination before resuming.
+- A live single-date pilot verified a two-tile native mosaic from 14 catalogue-matched NASA inputs through the Storage SDK and Earth Engine. The staged generation was deleted after ingestion, the pilot prefix was empty and Resume reused the existing operation.
+
 ## 0.8.0 - 2 December 2026
 
 - Added service account JSON authentication as the default for new Lite projects. Cloud remembers the chosen key location privately on this computer. Existing projects keep their sign-in choice, including browser sign-in and Application Default Credentials.
