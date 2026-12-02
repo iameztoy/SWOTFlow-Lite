@@ -27,7 +27,8 @@ from swotflow_lite.zone_ui import ZonePanel
 from swotflow_lite.run_progress import RunProgressPanel
 
 
-AUTH_LABELS = {"Existing application credentials (ADC)": "adc", "Browser sign-in": "browser"}
+AUTH_LABELS = {"Service account (JSON key)": "service_account", "Browser sign-in": "browser",
+               "Existing application credentials (ADC)": "adc"}
 
 
 class LiteApp:
@@ -265,6 +266,7 @@ class LiteApp:
         self.vars["google_auth"] = tk.StringVar(value=next(iter(AUTH_LABELS)))
         ttk.Combobox(auth, state="readonly", width=34, values=list(AUTH_LABELS),
                      textvariable=self.vars["google_auth"]).pack(side="left")
+        self.button(auth, "Select JSON key", self.choose_service_key)
         self.button(auth, "Sign in with Google", self.google_sign_in)
         self.button(auth, "Check Cloud access", self.check_cloud_access)
         self.project_field = self.entry("Cloud", 1, "cloud_project", "Google Cloud project ID")
@@ -298,6 +300,34 @@ class LiteApp:
                   "Unlisted files are never adopted or deleted. The automatic staging cap cannot limit your browser uploads. "
                   "Switch upload routes within the same project; a separate project lacks the collection's earlier source history.",
                   wraplength=950).grid(row=14,column=0,columnspan=2,sticky="w",pady=12)
+
+    def choose_service_key(self) -> None:
+        """Remember a validated local key for this Cloud project without copying it."""
+        from swotflow.earthengine.cloud.service_key import select_key
+
+        if self.busy or not self.project:
+            return
+        project_id = self.vars["cloud_project"].get().strip()
+        error = project_id_error(project_id, self.vars["bucket"].get().strip())
+        if error:
+            messagebox.showerror("Check Cloud settings", error, parent=self.root)
+            return
+        filename = filedialog.askopenfilename(parent=self.root, title="Select a private service account key",
+                                              filetypes=[("Google service account JSON", "*.json")])
+        if not filename:
+            return
+        try:
+            key_path = Path(filename).resolve()
+            if key_path.is_relative_to(APP_ROOT.resolve()) or key_path.is_relative_to(self.project.root.resolve()):
+                raise ValueError("Keep the JSON key in a private folder outside the application and data project.")
+            select_key(project_id, key_path)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Google authentication", str(exc) if isinstance(exc, ValueError)
+                                 else "Could not save the key location for this user.", parent=self.root)
+            return
+        self.vars["google_auth"].set("Service account (JSON key)")
+        if self.save():
+            self.status.set("Service account selected. Choose Check Cloud access to verify the destination.")
 
     def google_sign_in(self) -> None:
         """Select browser authentication for this project when the user requests it."""

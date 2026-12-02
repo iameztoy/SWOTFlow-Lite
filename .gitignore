@@ -49,6 +49,13 @@ SWOT_Processing/
 # Local machine-specific configuration
 config.yaml
 
+# Local credentials and Google IAM key downloads
+credentials/
+service-account*.json
+*-????????????.json
+*.pem
+*.p12
+
 # Optional local dotenv files
 .env
 .env.*

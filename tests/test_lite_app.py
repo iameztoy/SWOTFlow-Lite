@@ -48,7 +48,7 @@ class LiteAppTests(unittest.TestCase):
         with mock.patch.object(self.app, "launch", side_effect=inline), \
              mock.patch("swotflow.earthengine.cloud.auth.sign_in", return_value=False) as signin:
             self.app.google_sign_in()
-            self.assertNotIn("auth_mode", self.project.config["cloud_upload"])
+            self.assertEqual(self.project.config["cloud_upload"]["auth_mode"], "service_account")
             signin.return_value = True
             self.app.google_sign_in()
         self.app.drain()
@@ -59,6 +59,26 @@ class LiteAppTests(unittest.TestCase):
         self.assertEqual(worker_config["cloud_upload"]["auth_mode"], "browser")
         self.assertEqual(science_identity(restored.config), before)
         self.assertEqual(history.read_bytes(), b"existing proof")
+
+    def test_key_choice_preserves_legacy_project_and_records_only_method(self):
+        from swotflow_lite.planner import science_identity
+        self.project.config["cloud_upload"].pop("auth_mode", None)
+        self.app.apply(self.project)
+        self.assertEqual(self.app.vars["google_auth"].get(), "Existing application credentials (ADC)")
+        self.assertTrue(self.app.save())
+        self.assertNotIn("auth_mode", self.project.config["cloud_upload"])
+        self.app.vars["cloud_project"].set("example-project")
+        self.assertTrue(self.app.save())
+        previous = science_identity(self.project.config)
+        private_file = self.folder / "private-fixture.json"
+        with mock.patch("swotflow_lite.app.filedialog.askopenfilename", return_value=str(private_file)), \
+             mock.patch("swotflow.earthengine.cloud.service_key.select_key") as selected:
+            self.app.choose_service_key()
+            selected.assert_called_once_with("example-project", private_file.resolve())
+        restored = model.open_project(self.project.root)
+        self.assertEqual(restored.config["cloud_upload"]["auth_mode"], "service_account")
+        self.assertNotIn("private-fixture", str(restored.config))
+        self.assertEqual(science_identity(restored.config), previous)
 
     def test_cloud_access_check_only_reads_bucket_and_collection(self):
         self.project.config["cloud_upload"].update(project="example-project", bucket="bucket-example", auth_mode="browser")

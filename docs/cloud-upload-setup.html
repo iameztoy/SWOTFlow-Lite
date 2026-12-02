@@ -45,7 +45,7 @@
 <p>Use the same account for Cloud and EE. Do not create or download a service-account key for this initial desktop setup. ChromeDriver is not used by the Cloud backend; your organisation&#x27;s proxy/network policies still apply.</p>
 <p><a href="https://developers.google.com/earth-engine/guides/access_control">EE access roles</a> and <a href="https://docs.cloud.google.com/storage/docs/access-control/iam-roles">Cloud Storage roles</a>.</p>
 <h2>7. Sign in on the computer that runs SWOTFlow</h2>
-<p><strong>SWOTFlow Lite v0.7.0 and later:</strong> open <strong>Cloud → Sign in with Google</strong>, finish consent on this computer, then select <strong>Check Cloud access</strong>. You can skip the CLI commands below when using browser sign-in. See the <a href="lite-setup.html">Lite setup guide</a>.</p>
+<p><strong>SWOTFlow Lite v0.8.0:</strong> new projects use <strong>Cloud → Select JSON key</strong> for a service account. <strong>Sign in with Google</strong> remains available. Select <strong>Check Cloud access</strong> after choosing either method. Both work without the CLI commands below. See the <a href="lite-setup.html">Lite setup guide</a>.</p>
 <p>Install the official <a href="https://docs.cloud.google.com/sdk/docs/install">Google Cloud CLI</a> for your operating system. Open a <strong>new PowerShell window</strong> after installation. These commands can run from any folder; replace <code>YOUR_PROJECT_ID</code>:</p>
 <pre><code>gcloud init
 gcloud config set project YOUR_PROJECT_ID

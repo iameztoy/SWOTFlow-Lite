@@ -67,6 +67,7 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     project.config["mosaic"]["compression"] = "zstd"
     project.config["upload"].update(base["upload"])
     cloud = project.config.setdefault("cloud_upload", {})
+    cloud.setdefault("auth_mode", "service_account")
     cloud.setdefault("concurrent_uploads", 2)
     cloud.setdefault("staging_limit_gib", staging_default)
     project.config["automation"].update(include_upload=False, process_by_year=True)

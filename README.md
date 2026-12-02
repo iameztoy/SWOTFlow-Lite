@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.7.0
+# SWOTFlow Lite v0.8.0
 
 **Statistics → Runs and updates → Update summary** shows the added dates, newly selected sources, local processing and EE outcomes for each saved plan. Select **Update mosaics** or **Update NASA files** for the individual records.
 
@@ -25,7 +25,7 @@ NASA catalogue snapshots, preferred-version selection, downloaded filenames, sou
 
 Setup preserves an existing supported `.venv`. For a fresh installation it tries Python 3.12, then 3.11 through the Windows launcher, then `python` on PATH. To choose explicitly, run `./Setup_SWOTFlow_Lite.ps1 -PythonPath 'C:\path\to\Python312\python.exe'`. Add `-CheckOnly` to check compatibility without installing anything. Do not copy another computer's `.venv`; create it on the destination computer.
 
-Follow [the Lite setup/workflow guide](docs/lite-setup.md), including Google billing and sign-in setup. For uploads without the Google Cloud CLI, open **Cloud → Sign in with Google**, finish consent on the same computer, then select **Check Cloud access**. Existing ADC installations can continue using their current credentials. No bucket, collection or paid run is created just by opening the app. Existing GeeUp projects are not silently migrated.
+Follow [the Lite setup/workflow guide](docs/lite-setup.md), including Google billing and sign-in setup. New projects default to **Cloud → Service account (JSON key)**. Choose **Select JSON key** and **Check Cloud access** on the computer running Lite. Browser sign-in and existing application credentials remain available. Automatic TIFF uploads use the official Python Storage client’s `Blob.upload_from_filename()`. No bucket, collection or paid run is created just by opening the app. Existing GeeUp projects are not silently migrated.
 
 Choose an **empty EE collection for a new Lite project**. To add tiles/dates or switch between automatic and manual upload, reopen the same project with its retained history. Separate projects sharing a collection cannot establish each other's source lineage; unknown assets block collection completeness and safe local cleanup without discarding your own verified-upload counts.
 

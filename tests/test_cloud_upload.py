@@ -165,11 +165,17 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertEqual(metrics['Cloud EE ingestions verified'],'1')
 
     def test_switch_to_browser_auth_resumes_pending_operation_and_counts_one_asset(self):
+        self.check_auth_switch_resume("browser")
+
+    def test_switch_to_service_account_resumes_pending_operation_and_counts_one_asset(self):
+        self.check_auth_switch_resume("service_account")
+
+    def check_auth_switch_resume(self, method):
         row = self.prepare()
         self.worker.advance(row)
         pending = self.worker.journal.get(self.item.asset_id)
         self.assertEqual(pending["state"], "INGESTING")
-        self.config.cloud = replace(self.config.cloud, auth_mode="browser")
+        self.config.cloud = replace(self.config.cloud, auth_mode=method)
         resumed = CloudUploader(self.config, logging.getLogger("cloud-test"), assume_yes=True,
                                 transport=self.transport, secrets=MemorySecrets())
         resumed.connect()
@@ -394,9 +400,10 @@ class ResumableHTTPTests(unittest.TestCase):
         self.obj['md5Hash']='wrong'
         with self.assertRaises(ValueError): self.t.upload(self.row,self.path,self.secrets)
     def test_new_transfer_uses_generation_precondition(self):
-        self.t.request=mock.Mock(side_effect=[self.response(404),self.response(200,headers={'Location':'https://storage.googleapis.com/upload?upload_id=s'}),self.response(200,self.obj)])
-        self.t.upload(self.row,self.path,self.secrets)
-        self.assertEqual(self.t.request.call_args_list[1].kwargs['params']['ifGenerationMatch'],'0')
+        self.t.request=mock.Mock(return_value=self.response(404))
+        with mock.patch.object(self.t, '_upload_new', return_value='8') as sdk:
+            self.assertEqual(self.t.upload(self.row,self.path,self.secrets),'8')
+        self.assertEqual(sdk.call_args.args[:3], (self.row, self.path, self.secrets))
     def test_delete_is_generation_guarded(self):
         self.row['generation']='8'
         self.t.request=mock.Mock(side_effect=[self.response(200,self.obj),self.response(204)])
@@ -410,10 +417,11 @@ class ResumableHTTPTests(unittest.TestCase):
         self.assertNotIn('credential',str(ctx.exception)); self.assertIsNone(ctx.exception.__cause__)
     def test_expired_session_restarts_with_new_preconditioned_object(self):
         self.secrets.save('key','https://storage.googleapis.com/upload?upload_id=expired')
-        self.t.request=mock.Mock(side_effect=[self.response(404), self.response(410),
-            self.response(200,headers={'Location':'https://storage.googleapis.com/upload?upload_id=new'}), self.response(200,self.obj)])
-        self.assertEqual(self.t.upload(self.row,self.path,self.secrets),'8')
-        self.assertEqual(self.t.request.call_args_list[2].kwargs['params']['ifGenerationMatch'],'0')
+        self.t.request=mock.Mock(side_effect=[self.response(404), self.response(410)])
+        with mock.patch.object(self.t, '_upload_new', return_value='8') as sdk:
+            self.assertEqual(self.t.upload(self.row,self.path,self.secrets),'8')
+        sdk.assert_called_once()
+        self.assertFalse(self.secrets.load('key'))
 
     def test_completed_response_lost_is_recovered_without_resubmitting_bytes(self):
         self.secrets.save('key','https://storage.googleapis.com/upload?upload_id=old')

@@ -2,7 +2,7 @@
 import base64
 import hashlib
 import re
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 import requests
 
 from swotflow.earthengine.cloud.auth import SCOPES, STORAGE_SCOPE, browser_credentials
@@ -41,7 +41,10 @@ class GoogleTransport:
         import ee
         self.config = config
         if credentials is None:
-            if config.auth_mode == "browser":
+            if config.auth_mode == "service_account":
+                from swotflow.earthengine.cloud.service_key import credentials_for_project
+                credentials = credentials_for_project(config.project)
+            elif config.auth_mode == "browser":
                 credentials = browser_credentials(config.project)
             else:
                 credentials, _ = google.auth.default(scopes=list(SCOPES))
@@ -86,7 +89,9 @@ class GoogleTransport:
         """Transfer in a worker-owned HTTP/auth session; never write project state."""
         import google.auth
         from google.auth.transport.requests import AuthorizedSession
-        if self.config.auth_mode == "browser":
+        if self.config.auth_mode == "service_account":
+            credentials = self.http.credentials.with_scopes([STORAGE_SCOPE])
+        elif self.config.auth_mode == "browser":
             # Pin the account selected by the controller while keeping refresh state thread-local.
             credentials = self.http.credentials.with_quota_project(self.config.project)
         else:
@@ -116,10 +121,62 @@ class GoogleTransport:
             raise ValueError("Staging object generation changed; manual review required.")
         return str(obj["generation"])
 
+    def _upload_new(self, row, path, secrets, progress):
+        """Start a generation-guarded SDK upload and checkpoint its resumable session."""
+        from google.api_core.exceptions import GoogleAPIError
+        from google.auth.exceptions import GoogleAuthError
+        from google.cloud import storage
+
+        def checkpoint(response, **kwargs):
+            request = response.request
+            if (request.method == "POST" and response.status_code in {200, 201}
+                    and parse_qs(urlparse(request.url).query).get("uploadType") == ["resumable"]):
+                session = response.headers.get("Location", "")
+                target = urlparse(session)
+                if target.scheme != "https" or target.netloc != "storage.googleapis.com":
+                    raise ValueError("Unexpected resumable upload endpoint.")
+                secrets.save(row["secret_id"], session)
+            elif request.method == "PUT" and response.status_code == 308:
+                match = re.fullmatch(r"bytes=0-(\d+)", response.headers.get("Range", ""))
+                if match:
+                    progress(int(match.group(1)) + 1)
+
+        # Each uploader owns its HTTP session. The hook saves the private URL before
+        # the first chunk and also works when the program exits between two chunks.
+        client = storage.Client(project=self.config.project, credentials=self.http.credentials, _http=self.http,
+                                client_options={"api_endpoint": "https://storage.googleapis.com"})
+        blob = client.bucket(row["bucket"]).blob(row["object"], chunk_size=self.config.chunk_mib * 1024**2)
+        blob.metadata = {"swotflow_owner": row["owner"], "sha256": row["sha256"]}
+        blob.md5_hash = row["md5"]
+        hooks = self.http.hooks["response"]
+        hooks.append(checkpoint)
+        try:
+            # Supply the precomputed MD5 for server-side validation. Lite independently
+            # checks the returned object and exclusively owns generation-guarded cleanup.
+            blob.upload_from_filename(str(path), content_type="image/tiff", if_generation_match=0,
+                                      checksum=None, timeout=(30, 180), retry=None)
+        except (GoogleAPIError, GoogleAuthError, requests.RequestException) as exc:
+            code = getattr(exc, "code", None)
+            if isinstance(code, int):
+                raise CloudHTTPError("Upload mosaic", code) from None
+            raise RuntimeError("Storage SDK transfer interrupted. Resume the saved queue.") from None
+        finally:
+            hooks.remove(checkpoint)
+        # The SDK replaces the blob properties with Google's final object receipt.
+        # Compare that receipt directly without charging an extra object read.
+        receipt = {"generation": blob.generation, "size": blob.size if blob.size is not None else -1,
+                   "md5Hash": blob.md5_hash, "metadata": blob.metadata or {}}
+        generation = self.check_object(row, receipt)
+        secrets.remove(row["secret_id"])
+        progress(row["size"])
+        return generation
+
     def upload(self, row, path, secrets, progress=lambda offset: None):
         obj = self.object(row)
         if obj:
-            return self.check_object(row, obj)
+            generation = self.check_object(row, obj)
+            secrets.remove(row["secret_id"])
+            return generation
         key = row["secret_id"]
         session = secrets.load(key)
         offset = 0
@@ -139,17 +196,7 @@ class GoogleTransport:
             else:
                 raise CloudHTTPError("Resume transfer", r.status_code)
         if not session:
-            r = self.request("POST", f"https://storage.googleapis.com/upload/storage/v1/b/{quote(row['bucket'], safe='')}/o",
-                action="Create resumable transfer", params={"uploadType": "resumable", "name": row["object"], "ifGenerationMatch": "0"},
-                json={"contentType": "image/tiff", "md5Hash": row["md5"],
-                      "metadata": {"swotflow_owner": row["owner"], "sha256": row["sha256"]}},
-                headers={"X-Upload-Content-Type": "image/tiff", "X-Upload-Content-Length": str(row["size"])})
-            if r.status_code not in {200, 201}:
-                raise CloudHTTPError("Create resumable transfer", r.status_code)
-            session = r.headers.get("Location", "")
-            if urlparse(session).scheme != "https" or urlparse(session).hostname != "storage.googleapis.com":
-                raise ValueError("Unexpected resumable upload endpoint.")
-            secrets.save(key, session)
+            return self._upload_new(row, path, secrets, progress)
         if not 0 <= offset < row["size"]:
             raise ValueError("Invalid resumable offset; retained for review.")
         with path.open("rb") as stream:

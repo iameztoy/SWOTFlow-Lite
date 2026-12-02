@@ -1,5 +1,11 @@
 # Release history
 
+## 0.8.0 - 2 December 2026
+
+- Added service account JSON authentication as the default for new Lite projects. Cloud remembers the chosen key location privately on this computer. Existing projects keep their sign-in choice, including browser sign-in and Application Default Credentials.
+- New automatic TIFF transfers use Google's Python Storage client with a create-only object precondition. Durable resumable sessions, source and file checksums, Earth Engine manifests, verification, Statistics and guarded cleanup continue across upgrades.
+- The Cloud setup guide covers key selection, minimum permissions, rotation and the alternatives that work without a key.
+
 ## 0.7.0 - 2 December 2026
 
 - Added **Cloud → Sign in with Google** for workplaces without the Google Cloud CLI. The browser authorizes the Earth Engine Python client on the same computer. Existing projects continue to use their configured application credentials until browser sign-in is selected.

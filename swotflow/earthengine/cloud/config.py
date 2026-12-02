@@ -36,8 +36,8 @@ class CloudConfig:
                    str(values.get("auth_mode", "adc")))
 
     def validate(self):
-        if self.auth_mode not in {"adc", "browser"}:
-            raise ValueError("Choose browser sign-in or Application Default Credentials in Cloud.")
+        if self.auth_mode not in {"adc", "browser", "service_account"}:
+            raise ValueError("Choose a service account, browser sign-in or existing credentials in Cloud.")
         project_error = project_id_error(self.project, self.bucket)
         if project_error:
             raise ValueError(project_error)

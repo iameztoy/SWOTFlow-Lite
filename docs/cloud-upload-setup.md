@@ -62,7 +62,7 @@ Use the same account for Cloud and EE. Do not create or download a service-accou
 
 ## 7. Sign in on the computer that runs SWOTFlow
 
-**SWOTFlow Lite v0.7.0 and later:** open **Cloud → Sign in with Google**, finish consent on this computer, then select **Check Cloud access**. You can skip the CLI commands below when using browser sign-in. See the [Lite setup guide](lite-setup.md).
+**SWOTFlow Lite v0.8.0:** new projects use **Cloud → Select JSON key** for a service account. **Sign in with Google** remains available. Select **Check Cloud access** after choosing either method. Both work without the CLI commands below. See the [Lite setup guide](lite-setup.md).
 
 Install the official [Google Cloud CLI](https://docs.cloud.google.com/sdk/docs/install) for your operating system. Open a **new PowerShell window** after installation. These commands can run from any folder; replace `YOUR_PROJECT_ID`:
 

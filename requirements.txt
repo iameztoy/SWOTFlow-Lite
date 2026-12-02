@@ -4,4 +4,5 @@ earthengine-api==1.7.26
 earthaccess==0.17.0
 numpy==2.4.4
 google-auth==2.52.0
+google-cloud-storage==3.17.2
 requests==2.34.2

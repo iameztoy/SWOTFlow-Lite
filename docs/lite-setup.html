@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.7.0 setup</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}a{color:#12608a}</style><h1>SWOTFlow Lite v0.7.0</h1><p><a href="cloud-upload-setup.html">Google Cloud setup</a> · <a href="batch-overlap.html">Batch overlap and worker tuning</a> · <a href="mosaic-compression.md">Mosaic compression</a></p><pre># SWOTFlow Lite v0.7.0 — setup and workflow
+<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.8.0 setup</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}a{color:#12608a}</style><h1>SWOTFlow Lite v0.8.0</h1><p><a href="cloud-upload-setup.html">Google Cloud setup</a> · <a href="batch-overlap.html">Batch overlap and worker tuning</a> · <a href="mosaic-compression.md">Mosaic compression</a></p><pre># SWOTFlow Lite v0.8.0 — setup and workflow
 
 ## First installation
 
@@ -25,7 +25,19 @@ Use `-CheckOnly` with either setup command to check without installing dependenc
 
 For project registration, billing and a private staging bucket, follow [the Google Cloud setup guide](cloud-upload-setup.md). Lite offers two Google sign-in methods. Existing projects default to Application Default Credentials (ADC).
 
-### Sign in without the Google Cloud CLI
+### Use a service account without the Google Cloud CLI
+
+New Lite projects default to **Service account (JSON key)**. Upgrading an existing project preserves its authentication setting. Open the same data project to reuse its mosaics, upload requests and source history.
+
+1. In **Cloud**, enter the Google Cloud project ID, staging bucket and destination EE ImageCollection. The service account&#x27;s project must be registered for Earth Engine and the API enabled.
+2. Keep the IAM JSON key in a private folder outside the application and data project. Click **Select JSON key** and select that file. Lite validates the key locally. It remembers only the file location in this OS user&#x27;s settings, separately for each Google Cloud project. On another computer, select the key there. A service-account JSON supplied through `GOOGLE_APPLICATION_CREDENTIALS` is also supported when no file location has been selected.
+3. Click **Check Cloud access**. Lite checks bucket metadata, object permissions and collection readability. The account also needs permission to ingest assets. For prepared files choose **Upload ready local mosaics**. For new processing choose the **Fully automatic** route and **Start / Resume**.
+4. Prefer a dedicated, narrowly authorized service account. Ask the administrator for bucket metadata read (`storage.buckets.get`), object creation/read and object deletion when cleanup is enabled. Earth Engine needs asset/operation access in the target project and collection. The predefined **Earth Engine Resource Writer** role is `roles/earthengine.writer`. Service Usage Consumer (`serviceusage.services.use`) may also be required for the Cloud project. Check actual grants on default Compute Engine accounts; an account name alone implies no particular role. [Earth Engine service accounts](https://developers.google.com/earth-engine/guides/service_account) · [Earth Engine roles](https://cloud.google.com/iam/docs/roles-permissions/earthengine).
+5. To rotate a key, select its replacement, run the access check and disable/delete the superseded key in IAM. Treat any key shared in chat, email or source control as exposed. Keep the replacement private. [Google key management guidance](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys).
+
+Automatic transfers use `google-cloud-storage` and `Blob.upload_from_filename()` for new TIFFs. The SDK selects multipart or resumable transport by size. Lite checkpoints resumable session URLs privately and recovers acknowledged byte offsets after a restart. An interrupted small multipart transfer may resend that individual TIFF. Object creation requires the destination name to be unused. Lite checks ownership, byte count and hashes before ingestion and verifies the EE asset before cleanup. Neither authentication method requires installing the Google Cloud CLI.
+
+### Sign in with a Google user account
 
 1. Open your Lite data project. In **Cloud**, enter the Google Cloud project ID, bucket name and destination EE ImageCollection ID.
 2. Click **Sign in with Google**. In the browser on this same computer, choose your authorized Google account and complete consent. The browser returns to a temporary localhost address. Return to Lite and wait for its confirmation. You can cancel with **Stop after current stage** in Process, or retry after the ten-minute sign-in timeout.
@@ -34,7 +46,7 @@ For project registration, billing and a private staging bucket, follow [the Goog
 
 Browser authorization is saved privately for this OS user and Google Cloud project. On Windows the refresh credential is encrypted with Windows user protection. The project saves only the chosen method. On another computer, sign in again there. To withdraw consent, use your Google Account’s third-party connections page. If consent expires or is revoked, sign in again and Resume. Switching the selector back to **Existing application credentials (ADC)** restores the previous authentication method. Keep the existing app and credentials available if you need to return to an earlier release.
 
-Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization&#x27;s approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Lite&#x27;s automatic upload sends verified TIFF chunks through the Cloud Storage JSON API. Earth Engine receives the same metadata manifest for both upload routes.
+Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization&#x27;s approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Earth Engine receives the same metadata manifest for both upload routes.
 
 Choose an existing empty/pilot EE ImageCollection first. The app does not automatically create collections or modify bucket retention policies. A billing alert is not a hard spending cap. US multi-region replication and other location-dependent charges may apply even when objects are deleted quickly.
 
