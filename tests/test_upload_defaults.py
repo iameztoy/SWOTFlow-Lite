@@ -66,7 +66,7 @@ class UploadDefaultsTests(unittest.TestCase):
             prefs=Path(t)/'defaults.json';prefs.write_text('{broken',encoding='utf-8')
             with self.assertRaisesRegex(ValueError,'Save them again'):
                 load_upload_defaults(prefs)
-            choice=self.settings();choice['cloud_upload']['concurrent_uploads']=9
+            choice=self.settings();choice['cloud_upload']['concurrent_uploads']=17
             with self.assertRaises(ValueError):
                 create_project(Path(t)/'new','New',{},upload_defaults=choice)
             self.assertFalse((Path(t)/'new').exists())

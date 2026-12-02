@@ -24,6 +24,7 @@ class CloudConfig:
     delete_after_verification: bool = True
     chunk_mib: int = 16
     concurrent_uploads: int = 1
+    auth_mode: str = "adc"
 
     @classmethod
     def from_dict(cls, data):
@@ -31,9 +32,12 @@ class CloudConfig:
         return cls(str(values.get("project", "")).strip(), str(values.get("bucket", "")).strip(),
                    str(values.get("prefix", "swotflow-staging")).strip().strip("/"),
                    float(values.get("staging_limit_gib", 50)), bool(values.get("delete_after_verification", True)),
-                   int(values.get("chunk_mib", 16)), int(values.get("concurrent_uploads", 1)))
+                   int(values.get("chunk_mib", 16)), int(values.get("concurrent_uploads", 1)),
+                   str(values.get("auth_mode", "adc")))
 
     def validate(self):
+        if self.auth_mode not in {"adc", "browser"}:
+            raise ValueError("Choose browser sign-in or Application Default Credentials in Cloud.")
         project_error = project_id_error(self.project, self.bucket)
         if project_error:
             raise ValueError(project_error)

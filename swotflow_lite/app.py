@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import webbrowser
 
-from swotflow.earthengine.cloud.config import project_id_error
+from swotflow.earthengine.cloud.config import CloudConfig, project_id_error
 from swotflow.paths import APP_ROOT
 from swotflow.project.model import save_project
 from swotflow.processing.download import normalize_utm_tiles, authenticate
@@ -25,6 +25,9 @@ from swotflow_lite.statistics_details import requested_scope, nasa_search_detail
 from swotflow_lite.grouping import LABELS, EXACT, WINDOWS
 from swotflow_lite.zone_ui import ZonePanel
 from swotflow_lite.run_progress import RunProgressPanel
+
+
+AUTH_LABELS = {"Existing application credentials (ADC)": "adc", "Browser sign-in": "browser"}
 
 
 class LiteApp:
@@ -256,28 +259,36 @@ class LiteApp:
     def _cloud_tab(self) -> None:
         """Offer automatic transfer and explicit registration of manual uploads."""
         f=self.tabs["Cloud"]
-        self.project_field = self.entry("Cloud", 0, "cloud_project", "Google Cloud project ID")
-        self.entry("Cloud", 1, "bucket", "Bucket name (without gs://)")
+        auth = ttk.Frame(f)
+        auth.grid(row=0, column=0, columnspan=2, sticky="w", pady=6)
+        ttk.Label(auth, text="Google authentication").pack(side="left", padx=(0, 8))
+        self.vars["google_auth"] = tk.StringVar(value=next(iter(AUTH_LABELS)))
+        ttk.Combobox(auth, state="readonly", width=34, values=list(AUTH_LABELS),
+                     textvariable=self.vars["google_auth"]).pack(side="left")
+        self.button(auth, "Sign in with Google", self.google_sign_in)
+        self.button(auth, "Check Cloud access", self.check_cloud_access)
+        self.project_field = self.entry("Cloud", 1, "cloud_project", "Google Cloud project ID")
+        self.entry("Cloud", 2, "bucket", "Bucket name (without gs://)")
         self.cloud_hint = tk.StringVar()
-        ttk.Label(f, textvariable=self.cloud_hint, wraplength=750).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, textvariable=self.cloud_hint, wraplength=750).grid(row=3, column=0, columnspan=2, sticky="w")
         for key in ("cloud_project", "bucket"):
             self.vars[key].trace_add("write", self.update_cloud_hint)
         self.update_cloud_hint()
-        self.entry("Cloud", 3, "destination", "EE ImageCollection ID")
+        self.entry("Cloud", 4, "destination", "EE ImageCollection ID")
         ttk.Label(f, text="Use an empty collection for a new project. To extend a collection, reopen its "
                   "original Lite project so Resume and cleanup can use its source history.",
-                  wraplength=750).grid(row=4, column=0, columnspan=2, sticky="w", pady=5)
+                  wraplength=750).grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
         for row,key,label,value in ((0,"transfers","Concurrent Cloud transfers (1–16)","2"),(1,"ingestions","Maximum active EE ingestions","2"),
             (2,"staging_gib","Automatic staging cap (GiB)","3"),(3,"prefix","App-owned staging prefix","swotflow-lite")):
-            self.entry("Cloud",row+5,key,label,value)
+            self.entry("Cloud",row+6,key,label,value)
         self.cloud_cleanup=tk.BooleanVar(value=True)
-        ttk.Checkbutton(f,text="Remove verified Cloud staging copies",variable=self.cloud_cleanup).grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
-        self.entry("Cloud",10,"manual_plan","Manual batch plan JSON")
-        actions=ttk.Frame(f); actions.grid(row=11,column=0,columnspan=2,sticky="w",pady=10)
+        ttk.Checkbutton(f,text="Remove verified Cloud staging copies",variable=self.cloud_cleanup).grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
+        self.entry("Cloud",11,"manual_plan","Manual batch plan JSON")
+        actions=ttk.Frame(f); actions.grid(row=12,column=0,columnspan=2,sticky="w",pady=10)
         self.button(actions,"Prepare manual batch",self.prepare_manual)
         self.button(actions,"Choose batch plan",self.choose_plan)
         self.button(actions,"Import / Resume bucket batch",self.import_manual)
-        actions2=ttk.Frame(f); actions2.grid(row=12,column=0,columnspan=2,sticky="w",pady=8)
+        actions2=ttk.Frame(f); actions2.grid(row=13,column=0,columnspan=2,sticky="w",pady=8)
         self.button(actions2,"Upload ready local mosaics",self.upload_ready)
         self.button(actions2,"Sync EE / clean verified copies",lambda:self.launch("EE sync and cleanup",lambda p:self.sync_locked(p),cloud=True))
         self.button(actions2,"Setup guide",lambda:webbrowser.open((APP_ROOT/"docs/lite-setup.html").as_uri()))
@@ -286,7 +297,46 @@ class LiteApp:
                   "copy into an app-owned path, submits EE ingestion and removes both copies after verification. This briefly uses extra bucket storage. "
                   "Unlisted files are never adopted or deleted. The automatic staging cap cannot limit your browser uploads. "
                   "Switch upload routes within the same project; a separate project lacks the collection's earlier source history.",
-                  wraplength=950).grid(row=13,column=0,columnspan=2,sticky="w",pady=12)
+                  wraplength=950).grid(row=14,column=0,columnspan=2,sticky="w",pady=12)
+
+    def google_sign_in(self) -> None:
+        """Select browser authentication for this project when the user requests it."""
+        from swotflow.earthengine.cloud.auth import sign_in
+        if self.busy:
+            return
+
+        def authorize(project: object) -> str:
+            if not sign_in(project.config["cloud_upload"]["project"], self.stop):
+                return "Google sign-in cancelled."
+            if project.config["cloud_upload"].get("auth_mode") != "browser":
+                project.config["cloud_upload"]["auth_mode"] = "browser"
+                save_project(project)
+            self.events.put(("google_authorized", None))
+            return "Google sign-in saved on this computer. Choose Check Cloud access to verify the destination."
+
+        self.launch("Google sign-in", authorize, cloud=True, completion_message=True)
+
+    def check_cloud_access(self) -> None:
+        """Read the selected bucket permissions and collection without submitting work."""
+        from swotflow.earthengine.cloud.transport import GoogleTransport
+
+        def check(project: object) -> str:
+            config = CloudConfig.from_dict(project.config["cloud_upload"])
+            config.validate()
+            collection = project.config.get("destination_parent", "")
+            if not collection.startswith("projects/") or "/assets/" not in collection:
+                raise ValueError("Enter the full EE ImageCollection ID in Cloud.")
+            transport = GoogleTransport(config)
+            try:
+                transport.bucket_info()
+                asset = transport.asset(collection)
+                if not asset or asset.get("type") != "IMAGE_COLLECTION":
+                    raise ValueError("The destination must be an accessible Earth Engine image collection.")
+            finally:
+                transport.http.close()
+            return f"Bucket permissions checked for gs://{config.bucket}. Image collection readable: {collection}"
+
+        self.launch("Checking Cloud access", check, cloud=True, completion_message=True)
 
     def update_cloud_hint(self, *_args) -> None:
         project = self.vars["cloud_project"].get().strip()
@@ -328,6 +378,7 @@ class LiteApp:
             "gdal":c["gdal"]["python"],"destination":c.get("destination_parent",""),"cloud_project":cloud.get("project",""),"bucket":cloud.get("bucket",""),
             "transfers":cloud.get("concurrent_uploads",2),"ingestions":c["upload"].get("max_active_ingestions",2),"staging_gib":cloud.get("staging_limit_gib",3),"prefix":cloud.get("prefix","swotflow-lite"),
             "download_threads":c["download"]["threads"],"download_batch":c["download"]["batch_size"],"extract_workers":c["extract"]["workers"],"mosaic_workers":c["mosaic"]["workers"]}
+        values["google_auth"] = next(label for label, mode in AUTH_LABELS.items() if mode == cloud.get("auth_mode", "adc"))
         values.update({k:l[k] for k in ("batch_mosaics","batch_source_gib","max_prepared_gib","min_free_gib")})
         values['max_pending_batches']=l.get('max_pending_batches',2)
         values['compression']=COMPRESSION_LABEL_BY_VALUE[c['mosaic'].get('compression','none')]
@@ -358,6 +409,9 @@ class LiteApp:
             c["download"].update(utm_tiles=normalize_utm_tiles(v["tiles"]),start_date=v["start"],end_date=v["end"],threads=int(v["download_threads"]),batch_size=int(v["download_batch"]))
             c["extract"]["workers"]=int(v["extract_workers"]);c["mosaic"]["workers"]=int(v["mosaic_workers"])
             c["gdal"]["python"]=v["gdal"];c["destination_parent"]=v["destination"]
+            auth_mode = AUTH_LABELS[v["google_auth"]]
+            if auth_mode != "adc" or "auth_mode" in c["cloud_upload"]:
+                c["cloud_upload"]["auth_mode"] = auth_mode
             c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
@@ -532,6 +586,9 @@ class LiteApp:
                         elif kind=="nasa_result":self.statistics_panel.show_search(payload)
                         else:self.statistics_panel.clear("Statistics unavailable: "+payload+". Processing was not stopped; refresh to retry.")
                     if self.stats_pending:self.refresh_statistics()
+                elif kind == "google_authorized":
+                    self.project.config["cloud_upload"]["auth_mode"] = "browser"
+                    self.vars["google_auth"].set("Browser sign-in")
                 elif kind == "progress":
                     self.run_progress.update_work(value)
                 elif kind=="plan":self.vars["manual_plan"].set(value)

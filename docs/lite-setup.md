@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.6.0 — setup and workflow
+# SWOTFlow Lite v0.7.0 — setup and workflow
 
 ## First installation
 
@@ -23,7 +23,18 @@ Use `-CheckOnly` with either setup command to check without installing dependenc
 
 **GDAL is separate:** Python 3.12 runs the interface, NASA catalogue/download and Cloud upload components. Extraction and mosaicking use the GDAL Python executable selected in Project; an existing validated GDAL environment on Python 3.11 can stay on 3.11. Do not point the GDAL field at a plain Python 3.12 installation without GDAL and the NetCDF driver. Setup does not alter that processing environment.
 
-For Google project registration, billing, private Standard bucket permissions, disabled soft delete/versioning for disposable staging, and Application Default Credentials, follow [the Google Cloud setup guide](cloud-upload-setup.md), steps 1–7. ChromeDriver is not used. Browser proxy sign-in and Python API access are separate; test workplace policy/access before large transfers. If necessary, control ingestion from another approved network while manually uploading at work.
+For project registration, billing and a private staging bucket, follow [the Google Cloud setup guide](cloud-upload-setup.md). Lite offers two Google sign-in methods. Existing projects default to Application Default Credentials (ADC).
+
+### Sign in without the Google Cloud CLI
+
+1. Open your Lite data project. In **Cloud**, enter the Google Cloud project ID, bucket name and destination EE ImageCollection ID.
+2. Click **Sign in with Google**. In the browser on this same computer, choose your authorized Google account and complete consent. The browser returns to a temporary localhost address. Return to Lite and wait for its confirmation. You can cancel with **Stop after current stage** in Process, or retry after the ten-minute sign-in timeout.
+3. Click **Check Cloud access**. This checks the configured bucket permissions and reads the destination image collection. The check submits no ingestion. Your account still needs permission to create Earth Engine assets there.
+4. Use **Start / Resume** for automatic processing, **Upload ready local mosaics** for finished local outputs, or the manual batch controls for TIFFs uploaded through Cloud Console. Reopen the same data project to resume.
+
+Browser authorization is saved privately for this OS user and Google Cloud project. On Windows the refresh credential is encrypted with Windows user protection. The project saves only the chosen method. On another computer, sign in again there. To withdraw consent, use your Google Account’s third-party connections page. If consent expires or is revoked, sign in again and Resume. Switching the selector back to **Existing application credentials (ADC)** restores the previous authentication method. Keep the existing app and credentials available if you need to return to an earlier release.
+
+Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization's approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Lite's automatic upload sends verified TIFF chunks through the Cloud Storage JSON API. Earth Engine receives the same metadata manifest for both upload routes.
 
 Choose an existing empty/pilot EE ImageCollection first. The app does not automatically create collections or modify bucket retention policies. A billing alert is not a hard spending cap. US multi-region replication and other location-dependent charges may apply even when objects are deleted quickly.
 
@@ -108,7 +119,7 @@ Start with two Cloud transfers and two EE ingestions. You can configure 1 to 16 
 6. EE ingestion uses the same metadata manifest as automatic upload. Only after verification are the owned copy and exact manual original generation deleted. Replaced/unlisted files are retained. Local mosaic cleanup remains separately selected and uses the same evidence as automatic mode.
 7. Use Sync EE / clean verified copies to catch up, including earlier manual batches. Import status JSON files are reports, not additional batch plans.
 
-Browser uploads cannot be constrained by the app's staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid ADC sign-in on the controller; personal resumable secrets are not part of project exports.
+Browser uploads cannot be constrained by the app's staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid browser sign-in or ADC on the controller; personal resumable secrets are not part of project exports.
 
 ## Statistics and recovery
 

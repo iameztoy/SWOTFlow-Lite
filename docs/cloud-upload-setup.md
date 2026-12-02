@@ -62,6 +62,8 @@ Use the same account for Cloud and EE. Do not create or download a service-accou
 
 ## 7. Sign in on the computer that runs SWOTFlow
 
+**SWOTFlow Lite v0.7.0 and later:** open **Cloud → Sign in with Google**, finish consent on this computer, then select **Check Cloud access**. You can skip the CLI commands below when using browser sign-in. See the [Lite setup guide](lite-setup.md).
+
 Install the official [Google Cloud CLI](https://docs.cloud.google.com/sdk/docs/install) for your operating system. Open a **new PowerShell window** after installation. These commands can run from any folder; replace `YOUR_PROJECT_ID`:
 
 ```powershell
@@ -132,7 +134,7 @@ Storage cost is approximately the sum of each file's GiB multiplied by its hours
 
 ## Troubleshooting
 
-- **Credentials not found / unauthorised:** run ADC login on this computer using the correct account; confirm EE project registration.
+- **Credentials not found / unauthorised:** repeat the selected browser or ADC sign-in on this computer using the authorized account and confirm EE project registration.
 - **403 / permission denied:** check the roles in step 6, billing, APIs, collection access and institutional policies. Repeated retries cannot repair missing permissions.
 - **Staging cap reached:** first reconcile completed EE tasks and clean their owned staging copies. Review failures, or increase the cap deliberately if the cost/storage tradeoff is acceptable. The app retains files rather than deleting pending inputs to make space.
 - **EE task failed:** the file is not automatically assumed corrupted. Inspect the task error. Resume can reuse the staged object and create a new ingestion request only after a definitive failed operation.

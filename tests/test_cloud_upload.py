@@ -1,5 +1,6 @@
 """Cloud backend regression tests: no network, billing or production data."""
 import copy
+from dataclasses import replace
 import json
 import logging
 import tempfile
@@ -162,6 +163,31 @@ class CloudWorkflowTests(unittest.TestCase):
         metrics=cloud_metrics(self.config.artifacts.report_csv)
         self.assertEqual(metrics['Cloud upload tracked mosaics'],'1')
         self.assertEqual(metrics['Cloud EE ingestions verified'],'1')
+
+    def test_switch_to_browser_auth_resumes_pending_operation_and_counts_one_asset(self):
+        row = self.prepare()
+        self.worker.advance(row)
+        pending = self.worker.journal.get(self.item.asset_id)
+        self.assertEqual(pending["state"], "INGESTING")
+        self.config.cloud = replace(self.config.cloud, auth_mode="browser")
+        resumed = CloudUploader(self.config, logging.getLogger("cloud-test"), assume_yes=True,
+                                transport=self.transport, secrets=MemorySecrets())
+        resumed.connect()
+        self.transport.complete_after = 0
+        resumed.reconcile()  # The operation completes on this poll.
+        self.assertEqual(resumed.journal.get(self.item.asset_id)["state"], "INGESTING")
+        resumed.reconcile()  # The validated asset is now visible.
+        saved = resumed.journal.get(self.item.asset_id)
+        self.assertEqual(saved["state"], "VERIFIED")
+        self.assertEqual(saved["request_id"], pending["request_id"])
+        self.assertEqual(saved["manifest"], pending["manifest"])
+        self.assertEqual(saved["receipt"]["sources"], self.proof["sources"])
+        self.assertTrue(saved["deleted_at"])
+        self.assertEqual([event for event, _ in self.transport.events], ["transfer", "submit", "delete"])
+        self.assertTrue(self.path.exists())
+        metrics = cloud_metrics(self.config.artifacts.report_csv)
+        self.assertEqual(metrics["Cloud upload tracked mosaics"], "1")
+        self.assertEqual(metrics["Cloud EE ingestions verified"], "1")
 
     def test_wrong_metadata_blocks_and_retains_every_copy(self):
         row=self.prepare(); self.worker.advance(row)

@@ -768,7 +768,7 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(result.status, "success")
             self.assertEqual(result.return_code, 0)
             self.assertIn("Download complete", result.message)
-            self.assertEqual(progress_rows[-1], ("UTM34M", "download", "running", "downloaded test granule"))
+            self.assertEqual(progress_rows[-1], ("UTM34M", "download", "running", "[1/1] downloaded test granule"))
             self.assertIn("GEEUP_PROGRESS\tdownload\t1\t1", Path(result.log_path).read_text(encoding="utf-8"))
 
     def test_latest_automation_run_state_round_trips_from_json(self) -> None:

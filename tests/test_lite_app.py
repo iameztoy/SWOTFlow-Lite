@@ -31,6 +31,46 @@ class LiteAppTests(unittest.TestCase):
         self.app=None; self.root=None
         gc.collect()
 
+    def test_browser_signin_updates_only_after_success_and_survives_reopen(self):
+        from swotflow_lite.planner import science_identity
+        from swotflow_lite import runner
+        import yaml
+        history = self.project.root / "00_logs" / "existing-proof.json"
+        history.write_bytes(b"existing proof")
+        self.app.vars["cloud_project"].set("example-project")
+        self.app.vars["bucket"].set("bucket-example")
+        self.app.vars["destination"].set("projects/example-project/assets/collection")
+        self.assertTrue(self.app.save())
+        before = science_identity(self.project.config)
+        def inline(label, task, **options):
+            self.assertTrue(self.app.save())
+            return task(deepcopy(self.project))
+        with mock.patch.object(self.app, "launch", side_effect=inline), \
+             mock.patch("swotflow.earthengine.cloud.auth.sign_in", return_value=False) as signin:
+            self.app.google_sign_in()
+            self.assertNotIn("auth_mode", self.project.config["cloud_upload"])
+            signin.return_value = True
+            self.app.google_sign_in()
+        self.app.drain()
+        self.assertEqual(self.app.vars["google_auth"].get(), "Browser sign-in")
+        restored = model.open_project(self.project.root)
+        self.assertEqual(restored.config["cloud_upload"]["auth_mode"], "browser")
+        worker_config = yaml.safe_load(runner.cloud_config_path(restored).read_text(encoding="utf-8"))
+        self.assertEqual(worker_config["cloud_upload"]["auth_mode"], "browser")
+        self.assertEqual(science_identity(restored.config), before)
+        self.assertEqual(history.read_bytes(), b"existing proof")
+
+    def test_cloud_access_check_only_reads_bucket_and_collection(self):
+        self.project.config["cloud_upload"].update(project="example-project", bucket="bucket-example", auth_mode="browser")
+        self.project.config["destination_parent"] = "projects/example-project/assets/collection"
+        with mock.patch.object(self.app, "launch", side_effect=lambda label, task, **kw: task(self.project)), \
+             mock.patch("swotflow.earthengine.cloud.transport.GoogleTransport") as transport:
+            transport.return_value.asset.return_value = {"type": "IMAGE_COLLECTION"}
+            self.app.check_cloud_access()
+            self.assertEqual(transport.call_args.args[0].auth_mode, "browser")
+            self.assertEqual(transport.return_value.method_calls, [
+                mock.call.bucket_info(), mock.call.asset(self.project.config["destination_parent"]), mock.call.http.close()])
+
     def test_compression_is_shared_and_does_not_change_plan_science_or_history(self):
         from swotflow_lite.planner import science_identity
         from swotflow.processing.encoding import COMPRESSION_LABEL_BY_VALUE

@@ -5,6 +5,8 @@ import re
 from urllib.parse import quote, urlparse
 import requests
 
+from swotflow.earthengine.cloud.auth import SCOPES, STORAGE_SCOPE, browser_credentials
+
 class CloudHTTPError(RuntimeError):
     def __init__(self, action, status):
         self.status = status
@@ -39,8 +41,10 @@ class GoogleTransport:
         import ee
         self.config = config
         if credentials is None:
-            credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform",
-                                                         "https://www.googleapis.com/auth/earthengine"])
+            if config.auth_mode == "browser":
+                credentials = browser_credentials(config.project)
+            else:
+                credentials, _ = google.auth.default(scopes=list(SCOPES))
         self.http = http or AuthorizedSession(credentials)
         self.ee = ee_module or ee
         self.ee.Initialize(credentials=credentials, project=config.project)
@@ -82,7 +86,11 @@ class GoogleTransport:
         """Transfer in a worker-owned HTTP/auth session; never write project state."""
         import google.auth
         from google.auth.transport.requests import AuthorizedSession
-        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        if self.config.auth_mode == "browser":
+            # Pin the account selected by the controller while keeping refresh state thread-local.
+            credentials = self.http.credentials.with_quota_project(self.config.project)
+        else:
+            credentials, _ = google.auth.default(scopes=[STORAGE_SCOPE])
         worker = GoogleTransport.__new__(GoogleTransport)
         worker.config = self.config
         with AuthorizedSession(credentials) as session:

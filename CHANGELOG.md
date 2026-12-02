@@ -1,5 +1,11 @@
 # Release history
 
+## 0.7.0 - 2 December 2026
+
+- Added **Cloud → Sign in with Google** for workplaces without the Google Cloud CLI. The browser authorizes the Earth Engine Python client on the same computer. Existing projects continue to use their configured application credentials until browser sign-in is selected.
+- Added **Check Cloud access** to check the bucket permissions and read the destination collection before submitting a mosaic.
+- Browser credentials are private to the OS user and Google Cloud project. Both automatic uploads and manual imports use the existing resumable transfer, ingestion manifest, reconciliation and verified cleanup workflow.
+
 ## 0.6.0 - 28 November 2026
 
 - Select an update in Statistics to see added dates and tiles, new preferred NASA files included in mosaics, verified EE asset IDs, and outstanding files and mosaics. Results reflect the latest retained evidence, including after retries and cleanup.
