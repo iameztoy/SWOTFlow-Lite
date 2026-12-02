@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.9.0
+# SWOTFlow Lite v0.9.1
+
+New Earth Engine mosaic names show the lowest and highest processing versions among their NASA inputs, for example `_MIN-PIC0-02_MAX-PGD0-01`. You can also filter the image properties `swot_processing_min` and `swot_processing_max`. The local mosaic manifest lists every contributing version.
 
 **Statistics → Runs and updates → Update summary** shows the added dates, newly selected sources, local processing and EE outcomes for each saved plan. Select **Update mosaics** or **Update NASA files** for the individual records.
 

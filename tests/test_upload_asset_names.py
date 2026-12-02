@@ -8,7 +8,7 @@ from unittest import mock
 
 from swotflow.core.metadata import (
     compact_mosaic_asset_stem, index_mosaic_lineage, parse_swot_l2_hr_raster_metadata,
-    product_identity_key, validate_ee_asset_path, REPLACED_INVALID_ASSET_ID_STATUS,
+    product_identity_key, ranged_mosaic_asset_stem, validate_ee_asset_path, REPLACED_INVALID_ASSET_ID_STATUS,
 )
 from swotflow.earthengine.uploader import UploadItem, compact_upload_properties
 from swotflow.project.database import read_project_rows
@@ -138,6 +138,11 @@ class UploadAssetNameTests(unittest.TestCase):
         represented, unresolved = represented_inputs({"collection": COLLECTION, "assets": [a]}, [row])
         self.assertFalse(unresolved)
         self.assertEqual(len(represented), 1)
+        new_asset = dict(a, id=COLLECTION + "/" + ranged_mosaic_asset_stem(Path(row["output_file"]).stem))
+        ranged_sources, unresolved = represented_inputs({"collection": COLLECTION, "assets": [new_asset]}, [row])
+        self.assertFalse(unresolved)
+        self.assertEqual([r["filename"] for r in ranged_sources], [r["filename"] for r in represented])
+        self.assertEqual(ranged_sources[0]["asset_id"], new_asset["id"])
         conflicting = dict(row, output_file=row["output_file"].replace("_to_PGD0-01", "_to_PGD0-02"))
         self.assertNotIn(stem, index_mosaic_lineage([row, conflicting]))
 

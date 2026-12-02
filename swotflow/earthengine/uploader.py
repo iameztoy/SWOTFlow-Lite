@@ -2281,7 +2281,14 @@ class EarthEngineUIUploader:
 
     def build_asset_name(self, stem: str) -> str:
         """Create an Earth Engine asset name from a file stem."""
-        name = compact_mosaic_asset_stem(stem)
+        name = self.format_asset_name(compact_mosaic_asset_stem(stem))
+        validate_ee_asset_path(name)
+        if "/" in name:
+            raise ValueError("An asset name must be a single path component.")
+        return name
+
+    def format_asset_name(self, name: str) -> str:
+        """Apply the configured naming rules before checking a destination."""
         for old, new in self.config.upload.replacement_rules.items():
             name = name.replace(old, new)
         name = re.sub(
@@ -2296,11 +2303,7 @@ class EarthEngineUIUploader:
             name,
         )
         name = re.sub(r"_+", "_", name).strip("._-")
-        name = name or "asset"
-        validate_ee_asset_path(name)
-        if "/" in name:
-            raise ValueError("An asset name must be a single path component.")
-        return name
+        return name or "asset"
 
     def archive_invalid_name_attempts(self, items: Sequence[UploadItem]) -> None:
         """Retain rejected names as history, excluding them from current upload totals."""

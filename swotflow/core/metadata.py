@@ -50,6 +50,43 @@ PRODUCT_IDENTITY_FIELDS = (
 EE_ASSET_COMPONENT_LIMIT = 100
 REPLACED_INVALID_ASSET_ID_STATUS = "REPLACED_INVALID_ASSET_ID"
 
+_EE_MOSAIC_RANGE = re.compile(
+    r"SWOT_(?P<grid>\d+m_UTM\d{1,2}[A-Z])_(?P<acquisition>\d{3}_\d{3}_MOSA_\d{8}T\d{6}_\d{8}T\d{6})"
+    r"_MIN-(?P<low>[A-Za-z0-9]{4})-(?P<lc>\d+)_MAX-(?P<high>[A-Za-z0-9]{4})-(?P<hc>\d+)"
+)
+
+
+def expand_mosaic_asset_stem(stem: str) -> str:
+    """Recover the local SWOT fields from a compact Earth Engine mosaic name."""
+    if not stem.startswith("SWOT_") or stem.startswith("SWOT_L2_HR_Raster_"):
+        return stem
+    match = _EE_MOSAIC_RANGE.fullmatch(stem)
+    if match:
+        grid, acquisition, low, lc, high, hc = match.groups()
+        crid = low if low == high else "MIXD"
+        return (f"SWOT_L2_HR_Raster_{grid}_N_x_x_x_{acquisition}_{crid}_01"
+                f"_PV{low}-{lc}_to_{high}-{hc}")
+    if "_MOSA_" in stem and "_PV" in stem:
+        return stem.replace("SWOT_", "SWOT_L2_HR_Raster_", 1)
+    return stem
+
+
+def ranged_mosaic_asset_stem(stem: str) -> str:
+    """Keep both version endpoints and preserve nonstandard descriptor fields."""
+    if not stem.startswith("SWOT_L2_HR_Raster_") or "_PV" not in stem:
+        return stem
+    parsed = parse_swot_l2_hr_raster_metadata(stem + ".tif")
+    if not parsed or not parsed.fields.get("processing_min"):
+        return stem
+    f = parsed.fields
+    low = f["processing_min"].replace("_", "-")
+    high = f["processing_max"].replace("_", "-")
+    candidate = (f"SWOT_{f['grid_resolution']}_{f['coordinate_system']}_{f['cycle_id']}_{f['pass_id']}"
+                 f"_MOSA_{f['range_beginning']}_{f['range_ending']}_MIN-{low}_MAX-{high}")
+    if expand_mosaic_asset_stem(candidate) == stem:
+        return candidate
+    return stem.replace("SWOT_L2_HR_Raster_", "SWOT_", 1)
+
 
 def compact_mosaic_asset_stem(stem: str) -> str:
     """Omit only the optional version-range suffix when an EE name is too long.
@@ -86,7 +123,7 @@ def index_mosaic_lineage(rows: list[dict]) -> dict[str, dict]:
         stem = PureWindowsPath(row.get("output_file", "")).stem
         if not stem:
             continue
-        for key in {stem, compact_mosaic_asset_stem(stem)}:
+        for key in {stem, compact_mosaic_asset_stem(stem), ranged_mosaic_asset_stem(stem)}:
             if key in ambiguous:
                 continue
             if key in indexed and indexed[key] != row:
@@ -115,7 +152,7 @@ def parse_swot_l2_hr_raster_metadata(
 ) -> Optional[ParsedMetadata]:
     """Parse SWOT L2 HR Raster metadata from a filename."""
     stem = Path(file_name).stem
-    match = SWOT_L2_HR_RASTER_PATTERN.match(stem)
+    match = SWOT_L2_HR_RASTER_PATTERN.match(expand_mosaic_asset_stem(stem))
     if not match:
         return None
 

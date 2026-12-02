@@ -1,5 +1,10 @@
 # Release history
 
+## 0.9.1 - 2 December 2026
+
+- New Earth Engine mosaic names show the minimum and maximum source processing versions. Standard names mark the endpoints with `MIN-` and `MAX-`, including when the values are equal. Both values are also recorded in the image properties. Local TIFFs and source manifests retain their full names.
+- Automatic and manual Cloud upload plans reuse previously recorded Earth Engine names on Resume. Statistics can trace either naming convention to the original NASA inputs.
+
 ## 0.9.0 - 2 December 2026
 
 - Lite uses **Cloud → Sign in with Google** for every project. Google returns authorization to the app through a local browser callback. Windows protects the refresh credential for the signed-in OS user. Google Cloud CLI and service-account keys are no longer sign-in options in Lite.

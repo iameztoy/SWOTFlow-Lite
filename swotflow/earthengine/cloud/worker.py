@@ -11,6 +11,7 @@ from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
 from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest
 from swotflow.consolidation.core import snapshot_asset
+from swotflow.core.metadata import compact_mosaic_asset_stem, ranged_mosaic_asset_stem, validate_ee_asset_path
 
 PENDING = {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING", "INGESTING"}
 
@@ -35,6 +36,7 @@ class CloudUploader(EarthEngineUIUploader):
         self.connection_checked = False
         self._terminal_reviewed = set()
         self._initial_reconcile_done = False
+        self._journal_asset_ids = set()
 
     def connect(self):
         if self.transport is None:
@@ -54,7 +56,9 @@ class CloudUploader(EarthEngineUIUploader):
         self.ee_inventory_synced = True
         self.ee_operations_by_asset = self.list_earth_engine_operations(self.ee_client)
         self.reconcile_unconfirmed_report_rows()
-        for row in self.rows():
+        rows = self.rows()
+        self._journal_asset_ids = {row["asset_id"] for row in rows}
+        for row in rows:
             if row["state"] == "VERIFIED":
                 asset = getattr(self, "_verified_inventory", {}).get(row["asset_id"])
                 try:
@@ -66,6 +70,27 @@ class CloudUploader(EarthEngineUIUploader):
 
     def rows(self, pending_only=False):
         return self.journal.rows(self.config.destination_parent, PENDING if pending_only else None)
+
+    def build_asset_name(self, stem: str) -> str:
+        """Use explicit ranges for new mosaics; keep a recorded destination on Resume."""
+        ranged = ranged_mosaic_asset_stem(stem)
+        if ranged == stem:
+            return super().build_asset_name(stem)
+        preferred = self.format_asset_name(ranged)
+        legacy = self.format_asset_name(compact_mosaic_asset_stem(stem))
+        known = []
+        for name in dict.fromkeys((legacy, preferred)):
+            asset = f"{self.config.destination_parent}/{name}"
+            if (asset in self._journal_asset_ids or asset in self.ee_existing_asset_ids
+                    or asset in self.ee_operations_by_asset or asset in self.report.rows):
+                known.append(name)
+        if len(known) > 1:
+            raise ValueError(f"Both mosaic names have upload or Earth Engine records. Review before resuming: {known}")
+        name = known[0] if known else preferred
+        validate_ee_asset_path(name)
+        if "/" in name:
+            raise ValueError("An asset name must be a single path component.")
+        return name
 
     def item(self, row):
         return UploadItem(local_file=Path(row["local_file"]), asset_name=row["asset_id"].rsplit("/", 1)[-1],
@@ -80,6 +105,7 @@ class CloudUploader(EarthEngineUIUploader):
             self.store.record_ingestion({**row["receipt"], "phase": "rejected",
                                          "rejected_at": utc(), "reason": row.get("error", "")})
         self.journal.put(row)
+        self._journal_asset_ids.add(row["asset_id"])
         status = {"VERIFIED": "EE_VERIFIED_EXISTS", "FAILED": "ERROR", "BLOCKED": "ERROR",
                   "INGESTING": "RUNNING", "SUBMITTING": "SUBMITTED_PENDING_VERIFICATION"}.get(row["state"], "PLANNED_UPLOAD")
         # Preserve the planned metadata even after authorized local cleanup.

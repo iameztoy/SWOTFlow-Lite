@@ -17,6 +17,8 @@ from swotflow.earthengine.cloud.worker import CloudUploader
 from swotflow.earthengine.uploader import UploadItem, parse_config, EarthEngineUIUploader
 from swotflow.verification.pipeline import ingestion_properties, file_hash
 from swotflow.project.database import read_project_rows
+from swotflow.core.metadata import expand_mosaic_asset_stem, product_identity_key
+from swotflow.project.insights import cached_swot_filename_fields
 from tests import test_uploader_regressions as browser_regressions
 
 NAME = 'SWOT_L2_HR_Raster_100m_UTM35L_N_x_x_x_003_555_MOSA_20230920T182643_20230920T182904_PGD0_01.tif'
@@ -107,6 +109,66 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertEqual([b['id'] for b in row['manifest']['bands']],['b1','b2'])
         self.assertNotIn('crs',json.dumps(row['manifest']))
         self.assertNotIn('missingData',json.dumps(row['manifest']))
+
+    def test_cloud_name_and_manifest_keep_uniform_and_mixed_processing_ranges(self):
+        for crid, low, orbit in (('PGD0', 'PGD0-01', '555'), ('MIXD', 'PIC0-02', '556')):
+            with self.subTest(crid=crid):
+                base = Path(NAME).stem.replace('_555_', f'_{orbit}_')
+                local_stem = base.replace('PGD0_01', crid + '_01') + f'_PV{low}_to_PGD0-01'
+                cloud_name = self.worker.build_asset_name(local_stem)
+                self.assertLessEqual(len(cloud_name), 100)
+                self.assertTrue(cloud_name.endswith(f'_MIN-{low}_MAX-PGD0-01'))
+                self.assertEqual(expand_mosaic_asset_stem(cloud_name), local_stem)
+                self.assertEqual(product_identity_key(cloud_name), product_identity_key(local_stem))
+                self.assertEqual(cached_swot_filename_fields(cloud_name), cached_swot_filename_fields(local_stem))
+                local_path = self.path.with_name(local_stem + '.tif')
+                local_path.write_bytes(self.path.read_bytes())
+                sources = {base.replace('MOSA', '001F') + '.nc': self.proof['sources']['original.nc']}
+                if crid == 'MIXD':
+                    second = base.replace('MOSA', '002F').replace('PGD0_01', low.replace('-', '_'))
+                    sources[second + '.nc'] = {'algorithm': 'sha256', 'hash': 'second-source'}
+                proof = {**self.proof, 'path': str(local_path.resolve()), 'sources': sources}
+                with self.worker.store.connection(True) as db:
+                    db.execute('INSERT INTO artifacts(path,stage,utc,payload) VALUES (?,?,?,?)',
+                               (proof['path'], 'mosaic', proof['utc'], json.dumps(proof)))
+                with mock.patch.object(self.worker, 'collect_input_files', return_value=[local_path]):
+                    item, = self.worker.build_upload_plan()
+                row = self.worker.prepare(item)
+                manifest = row['manifest']
+                self.assertEqual(manifest['name'], self.config.destination_parent + '/' + cloud_name)
+                self.assertEqual(manifest['properties']['swot_processing_min'], low.replace('-', '_'))
+                self.assertEqual(manifest['properties']['swot_processing_max'], 'PGD0_01')
+                self.assertEqual(row['receipt']['sources'], sources)
+                self.complete(row)
+                self.assertEqual(self.worker.journal.get(item.asset_id)['state'], 'VERIFIED')
+                self.assertNotIn(row['object'], self.transport.objects)
+
+    def test_nonstandard_overlap_descriptor_is_distinct_and_reversible(self):
+        source = Path(NAME).stem + '_PVPGD0-01_to_PGD0-01'
+        other = source.replace('_N_x_x_x_', '_R_x_x_x_')
+        cloud_name = self.worker.build_asset_name(other)
+        self.assertNotEqual(cloud_name, self.worker.build_asset_name(source))
+        self.assertIn('_R_x_x_x_', cloud_name)
+        self.assertIn('_PVPGD0-01_to_PGD0-01', cloud_name)
+        self.assertEqual(expand_mosaic_asset_stem(cloud_name), other)
+
+    def test_recorded_legacy_names_are_reused_and_conflicting_aliases_are_blocked(self):
+        stem = Path(NAME).stem
+        local = stem + '_PVPGD0-01_to_PGD0-01'
+        preferred = self.worker.build_asset_name(local)
+        prior = self.config.destination_parent + '/' + stem
+        for evidence in (self.worker.ee_existing_asset_ids, self.worker.ee_operations_by_asset,
+                         self.worker.report.rows, self.worker._journal_asset_ids):
+            with self.subTest(evidence=type(evidence).__name__):
+                if isinstance(evidence, set):
+                    evidence.add(prior)
+                else:
+                    evidence[prior] = {}
+                self.assertEqual(self.worker.build_asset_name(local), stem)
+                evidence.clear()
+        self.worker.ee_existing_asset_ids.update({prior, self.config.destination_parent + '/' + preferred})
+        with self.assertRaisesRegex(ValueError, 'Both mosaic names'):
+            self.worker.build_asset_name(local)
 
     def test_per_band_policies_explicitly_preserved(self):
         self.config.upload.pyramiding_policy.default='MEAN'

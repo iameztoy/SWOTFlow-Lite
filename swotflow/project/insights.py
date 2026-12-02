@@ -28,6 +28,7 @@ from swotflow.project.updates import campaign_is_archived
 from swotflow.project.updates import update_campaign_id
 from swotflow.core.metadata import (
     SWOT_L2_HR_RASTER_PATTERN,
+    expand_mosaic_asset_stem,
     PRODUCT_IDENTITY_FIELDS,
     processing_level_from_filename,
     processing_level_label as metadata_processing_level_label,
@@ -77,7 +78,7 @@ LINEAGE_SNAPSHOT_LIMIT = 1000
 def cached_swot_filename_fields(file_name: str) -> Dict[str, str] | None:
     """Parse filename fields without converting timestamps for statistics."""
     stem = Path(str(file_name or "")).stem
-    match = SWOT_L2_HR_RASTER_PATTERN.match(stem)
+    match = SWOT_L2_HR_RASTER_PATTERN.match(expand_mosaic_asset_stem(stem))
     if match is None:
         return None
     fields = {key: str(value or "") for key, value in match.groupdict().items()}
