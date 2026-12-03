@@ -1,7 +1,7 @@
 """Read-only full project accounting and strict full-period tile summaries."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import chain
 import csv
 from datetime import date, datetime, timezone
@@ -15,7 +15,7 @@ from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata
 from swotflow.project.insights import ProjectInsights, project_insights_snapshot
 from swotflow_lite.planner import science_identity
 from swotflow_lite.project import write_json
-from swotflow_lite.grouping import batch_tiles, tile_inputs
+from swotflow_lite.grouping import source_tile
 from swotflow_lite.update_statistics import plan_identity, update_tables
 
 
@@ -45,16 +45,30 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
     scans = {(s["tile"], s["start"], s["end"]): [] for s in plan.get("scans", [])}
     for scan in plan.get("scans", []):
         scans[(scan["tile"], scan["start"], scan["end"])].append(scan)
+    by_tile = defaultdict(list)
+    for batch in plan.get("batches", []):
+        if "tiles" in batch:
+            selected = set(batch["tiles"])
+            parts = defaultdict(dict)
+            for name, checksum in batch["expected"].items():
+                tile = source_tile(name)
+                if tile in selected:
+                    parts[tile][name] = checksum
+        else:
+            parts = {batch["tile"]: batch["expected"]}
+        for tile, sources in parts.items():
+            if sources:
+                by_tile[tile].append((batch, sources))
     for tile in dict.fromkeys(scope["tiles"]):
-        batch_rows = [b for b in plan.get("batches", []) if tile in batch_tiles(b) and tile_inputs(b,tile)]
-        expected = {k:v for b in batch_rows for k,v in tile_inputs(b,tile).items()}
+        batch_rows = by_tile[tile]
+        expected = {k:v for _, part in batch_rows for k,v in part.items()}
         count = sum(represented.get(k) == v for k,v in expected.items())
         checked, no_data, window_inputs = 0, 0, 0
         for year in years:
             first, last = max(scope["start"], f"{year}-01-01"), min(scope["end"], f"{year}-12-31")
             entries = scans.get((tile, first, last), [])
-            batches = [b for b in batch_rows if first <= b["start"] <= b["end"] <= last]
-            sources = {k:v for b in batches for k,v in tile_inputs(b,tile).items()}
+            sources = {k:v for b, part in batch_rows if first <= b["start"] <= b["end"] <= last
+                       for k,v in part.items()}
             window_inputs += len(sources)
             verified = sum(represented.get(k) == v for k,v in sources.items())
             valid = current and len(entries) == 1 and entries[0].get("preferred_files") == len(sources)
@@ -65,9 +79,9 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
                             "expected":len(sources), "verified":verified, "pending":len(sources)-verified,
                             "catalogue_checked":valid, "state":state,
                             "scan_id":entries[0].get("scan_id", "") if len(entries)==1 else ""})
-        states = {b.get("state", "pending") for b in batch_rows}
+        states = {b.get("state", "pending") for b, _ in batch_rows}
         checked_all = (bool(years) and checked == len(years) and window_inputs == len(expected)
-                       and sum(len(tile_inputs(b,tile)) for b in batch_rows) == len(expected))
+                       and sum(len(part) for _, part in batch_rows) == len(expected))
         if not current or not checked_all:
             state = "plan_required"
         elif not expected:
@@ -83,7 +97,7 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
             state = "attention"
         elif states & {"paused", "storage_pause"}:
             state = "paused"
-        elif "running" in states:
+        elif states & {"running", "cloud_uploading"}:
             state = "running_checkpoint"
         elif states and states <= {"locally_ready", "ee_verified", "ee_pending"}:
             state = "upload_pending"
@@ -92,8 +106,8 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
         tiles.append({"tile":tile, "start":scope["start"], "end":scope["end"], "state":state,
                       "expected":len(expected), "verified":count, "pending":len(expected)-count,
                       "years_checked":checked, "years_requested":len(years), "years_without_acquisitions":no_data,
-                      "batches":len(batch_rows), "verified_batches":sum(bool(tile_inputs(b,tile)) and
-                          all(represented.get(k)==v for k,v in tile_inputs(b,tile).items()) for b in batch_rows)})
+                      "batches":len(batch_rows), "verified_batches":sum(all(represented.get(k)==v for k,v in part.items())
+                                                 for _, part in batch_rows)})
     return tiles, windows
 
 
@@ -219,6 +233,11 @@ def run_history(project: object, plan: dict) -> tuple[list, list]:
             for row in saved.get("stage_results", []):
                 stages.append({"batch":batch["id"], "mode":batch.get("run_mode", ""),
                                "run_started":saved.get("started_at", ""), **row})
+    from swotflow.project.database import ProjectDatabase, database_path_for
+    database = database_path_for(project.root / "00_logs/lite_cleanup.csv")
+    if database.is_file():
+        for event in ProjectDatabase(database).read_rows("lite_cleanup"):
+            stages.append({**event, "deleted_files": int(event["deleted_files"]), "deleted_bytes": int(event["deleted_bytes"])})
     return revisions, stages
 
 

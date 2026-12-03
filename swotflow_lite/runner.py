@@ -96,6 +96,7 @@ def cloud_config_path(project: object) -> Path:
     """Keep worker settings inside the data project, never in the application."""
     base = deepcopy(project.config)
     base["upload"].update(backend="gcs", scope="all", ee_sync_before_upload=True)
+    base["upload"]["completion_mode"] = overlap.completion_mode(project.config)
     base["execution"].update(dry_run=False, require_confirmation=False, resume=True)
     # Cloud sync must include earlier batches and newly completed ingestions.
     for section in ("processing", "download"):
@@ -114,6 +115,27 @@ def make_cloud_worker(project: object) -> object:
     return CloudUploader(config, configure_logging(config, False), assume_yes=True)
 
 
+def cleanup_verified_mosaics(project):
+    """Record actual global sweep counts once, including deletions from older batches."""
+    from uuid import uuid4
+    from swotflow.project.database import upsert_project_rows
+    config = deepcopy(project.config)
+    config.setdefault("cleanup", {}).update(mosaics_enabled=True, mosaic_policy="confirmed_ingestion")
+    for section in ("processing", "download"):
+        for key in ("acquisition_start_date", "acquisition_end_date"):
+            config.get(section, {}).pop(key, None)
+    started = engine.now_text()
+    count, size, errors = engine.cleanup_stage(config, "", "mosaic")
+    if count or errors:
+        event = dict(event_id=uuid4().hex, tile="ALL", batch="", stage="mosaic_cleanup",
+                     status="warning" if errors else "success", start_time=started, end_time=engine.now_text(),
+                     deleted_files=count, deleted_bytes=size, cleanup_policy="confirmed_ingestion",
+                     message=f"Verified project-wide cleanup. {count} files removed. " + "; ".join(errors))
+        upsert_project_rows(project.root / "00_logs/lite_cleanup.csv", [event],
+                            dataset="lite_cleanup", durable=True)
+    return count, size, errors
+
+
 def sync_and_cleanup(project: object, progress: Callable[[str], None] = lambda _: None) -> None:
     """Refresh existing EE evidence, then use the established local cleanup guard."""
     from swotflow.earthengine.uploader import main
@@ -130,15 +152,35 @@ def sync_and_cleanup(project: object, progress: Callable[[str], None] = lambda _
         if result:
             raise RuntimeError("EE sync did not complete; retained files remain protected.")
         if project.config["lite"]["cleanup_mosaics"]:
-            config = deepcopy(project.config)
-            config.setdefault("cleanup", {}).update(mosaics_enabled=True, mosaic_policy="confirmed_ingestion")
-            for section in ("processing", "download"):
-                for key in ("acquisition_start_date", "acquisition_end_date"):
-                    config.get(section, {}).pop(key, None)
-            count, size, errors = engine.cleanup_stage(config, "", "mosaic")
+            count, size, errors = cleanup_verified_mosaics(project)
             progress(f"Verified local cleanup: {count} files; {size/2**30:.3f} GiB. {len(errors)} retained cleanup errors.")
             if errors:
                 progress("; ".join(errors[:3]))
+
+
+def execute_batch(project, batch, folder, automatic, stop, progress):
+    """Use the same local checkpoints and science for all scheduling modes."""
+    config = project.config
+    mode = "automatic" if automatic else "prepare"
+    base = deepcopy(config)
+    for section in ("processing", "download"):
+        base.setdefault(section, {}).update(acquisition_start_date=batch["start"], acquisition_end_date=batch["end"])
+    base["download"].update(start_date=batch["start"], end_date=batch["end"], utm_tiles=[batch["tile"]])
+    base["cleanup"].update(mosaics_enabled=config["lite"]["cleanup_mosaics"], mosaic_policy="confirmed_ingestion")
+    base["upload"].update(backend="gcs", completion_mode=overlap.completion_mode(config))
+    # A prepared-only run can later upload using a separate orchestration
+    # checkpoint. Scientific receipts prevent downloading/processing again.
+    automation = engine.AutomationConfig(project.root, base, [batch["tile"]], batch["start"], batch["end"],
+        include_upload=automatic, cleanup_enabled=config["lite"]["cleanup_intermediates"],
+        min_free_space_gb=config["lite"]["min_free_gib"], continue_on_tile_failure=True,
+        run_id=batch["id"]+"_"+mode, run_dir=folder, refresh_cmr=True, process_by_year=True)
+    state_path = folder/"automation_run.json"
+    if config['mosaic'].get('grouping_mode') == HEMISPHERE:
+        from swotflow_lite.grouped_runner import run_group_batch
+        return run_group_batch(project,batch,folder,automatic,stop,progress)
+    previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
+    return engine.run_automation(automation, preflight_state=previous, stop_event=stop,
+        progress_callback=lambda tile, stage, status, message: progress(f"{tile} / {stage}: {message}"))
 
 
 def run(project: object, stop: threading.Event, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
@@ -161,6 +203,9 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
         meter.display("Checking saved work and EE receipts" if automatic else "Checking saved work")
     # A project-wide Lite lock prevents a second controller changing batch state.
     with lite_lock(project.root):
+        if automatic and config["lite"].get("prepare_one_ahead", False):
+            from swotflow_lite.lookahead import run_pipeline
+            return run_pipeline(project, plan, stop, progress, meter)
         if automatic:
             sync_and_cleanup(project, progress)
         for batch_number, batch in enumerate(plan["batches"], 1):
@@ -201,33 +246,15 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
             if problem:
                 batch.update(state="storage_pause", detail=problem)
                 write_json(path, plan); progress(problem); break
-            base = deepcopy(config)
-            for section in ("processing", "download"):
-                base.setdefault(section, {}).update(acquisition_start_date=batch["start"], acquisition_end_date=batch["end"])
-            base["download"].update(start_date=batch["start"], end_date=batch["end"], utm_tiles=[batch["tile"]])
-            base["cleanup"].update(mosaics_enabled=config["lite"]["cleanup_mosaics"], mosaic_policy="confirmed_ingestion")
-            base["upload"].update(backend="gcs", completion_mode=overlap.completion_mode(config))
-            # A prepared-only run can later upload using a separate orchestration
-            # checkpoint. Scientific receipts prevent downloading/processing again.
-            automation = engine.AutomationConfig(project.root, base, [batch["tile"]], batch["start"], batch["end"],
-                include_upload=automatic, cleanup_enabled=config["lite"]["cleanup_intermediates"],
-                min_free_space_gb=config["lite"]["min_free_gib"], continue_on_tile_failure=True,
-                run_id=batch["id"]+"_"+mode, run_dir=folder, refresh_cmr=True, process_by_year=True)
             state_path = folder/"automation_run.json"
-            previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
             if meter:
-                meter.starting(batch, batch_number, batch["state"] == "pending" and previous is None and not batch.get("run_dir"))
+                meter.starting(batch, batch_number, batch["state"] == "pending" and not state_path.exists() and not batch.get("run_dir"))
             batch.update(state="running", run_dir=str(folder), run_mode=mode, detail="")
             write_json(path, plan)
             progress(f"Batch {batch_number}/{len(plan['batches'])}: {batch['tile']} "
                      f"{batch['start']} to {batch['end']}: {len(batch['expected'])} originals, about {batch['groups']} mosaics")
             try:
-                if config['mosaic'].get('grouping_mode') == HEMISPHERE:
-                    from swotflow_lite.grouped_runner import run_group_batch
-                    state = run_group_batch(project,batch,folder,automatic,stop,progress)
-                else:
-                    state = engine.run_automation(automation, preflight_state=previous, stop_event=stop,
-                        progress_callback=lambda tile, stage, status, message: progress(f"{tile} / {stage}: {message}"))
+                state = execute_batch(project, batch, folder, automatic, stop, progress)
                 if state.stopped:
                     batch.update(state="paused", detail=state.stop_reason or "Stopped after current stage")
                 elif state.errors or not state.preflight_ok or any(b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):

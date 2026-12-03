@@ -41,6 +41,12 @@ class CloudUploader(EarthEngineUIUploader):
         self._initial_reconcile_done = False
         self._journal_asset_ids = set()
         self._counted_ids = {}
+        self.prepared_files = None
+
+    def collect_input_files(self):
+        if self.prepared_files is None:
+            return super().collect_input_files()
+        return sorted(self.prepared_files)
 
     def connect(self):
         if self.transport is None:
@@ -144,6 +150,8 @@ class CloudUploader(EarthEngineUIUploader):
         proof = self.store.artifact(item.local_file)
         if not proof or proof.get("stage") != "mosaic" or not artifact_current(proof):
             raise ValueError("Missing or changed verified mosaic: " + item.local_file.name)
+        if self.prepared_files is not None and self.prepared_files.get(item.local_file) != (proof["sha256"], proof["sources"]):
+            raise ValueError("The mosaic changed after its batch was prepared. Review before uploading.")
         if proof.get("grid", {}).get("bands") != 2:
             raise ValueError("Cloud upload requires the verified two-band WSE/quality mosaic grid.")
         measured = proof.get("valid_source_count")

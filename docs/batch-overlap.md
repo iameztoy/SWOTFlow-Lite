@@ -1,8 +1,8 @@
-# Batch overlap and worker tuning — v0.5.1
+# Batch overlap and worker tuning — v0.11.0
 
 In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
 
-One local batch is prepared at a time. Once its Cloud transfers have finished and ingestion task IDs are durably recorded, the app can prepare the next batch while EE works remotely. This overlaps remote ingestion with local preparation; it does not run two independent project controllers or start the next batch while the previous batch is still transferring bytes.
+With ingestion overlap alone, Lite starts preparing the next batch after it finishes Cloud transfers and saves the previous batch’s ingestion task IDs. To prepare locally during those transfers, enable the additional one-batch option below.
 
 **Maximum unfinished ingestion batches** defaults to 2 (range 1–8). This is separate from **Maximum active EE ingestions** and **Concurrent Cloud transfers**. The uploader may need to wait for earlier ingestions within a large batch to respect the EE limit. The benefit therefore depends on batch size, available work and ingestion time; no fixed speedup is promised.
 
@@ -11,6 +11,12 @@ Before preparing more data, the scheduler polls saved operations, cleans verifie
 At the end, the app verifies the remaining tasks. Stop or a monitoring timeout retains pending files, task IDs and exact source checksums. Resume reconciles those tasks before deciding whether any work needs replay. Failed/uncertain ingestion is not proof of corrupt source data and is not successful completion. It remains visible for review and recovery. Statistics keeps the full requested period incomplete until every expected source has matching EE evidence.
 
 Cloud copies are checked/deleted during upload and between local batches. If ingestion finishes during a long local processing stage, deletion can wait until that stage/batch yields control. This mode does not promise instant bucket deletion, nor does it raise the staging cap or enable paid services. Local mosaics still require confirmed ingestion and matching provenance; no routine full pixel comparison is added.
+
+### Prepare one batch ahead on disk
+
+In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to start local work while the previous batch is still transferring or waiting for EE submission slots. The option defaults to off for existing and new projects and includes the older ingestion overlap behavior. One Cloud worker handles prepared batches in order. The next batch may enter the bucket while the previous one's last EE operations are running, subject to the unfinished-batch limit, the existing staging cap and server capacity. A ready batch waits locally when a limit is reached. Finished bucket objects are eligible for deletion after verification when Cloud cleanup is enabled.
+
+Statistics → Tiles and dates → Processing batches distinguishes local preparation, locally ready, Cloud uploading, EE pending and verified. Only exact source receipts contribute to verified coverage. On Stop, the active stages can finish. Resume checks the durable journal before sending retained files. The progress log on screen is bounded, and older entries remain available in stage logs and Statistics.
 
 ## Worker controls
 

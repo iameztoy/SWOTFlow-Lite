@@ -1,0 +1,203 @@
+"""Checkpoint and concurrency tests. Remote endpoints run in memory."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from types import SimpleNamespace
+import threading
+import unittest
+from unittest import mock
+
+from swotflow.project.lock import automation_lock, automation_session
+from swotflow_lite import lookahead, overlap, runner
+from swotflow_lite.grouping import EXACT, HEMISPHERE
+from swotflow_lite.project import LITE_DEFAULTS
+from tests import test_lite_review as fixtures
+from tests import test_cloud_parallel as cloud_fixtures
+
+
+class SchedulerTests(unittest.TestCase):
+    setUp = fixtures.LiteReviewTests.setUp
+    batch = fixtures.LiteReviewTests.batch
+    save_plan = fixtures.LiteReviewTests.save_plan
+
+    def exercise(self, grouping, interrupt=False):
+        self.config["mosaic"]["grouping_mode"] = grouping
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True)
+        batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
+        self.save_plan(batches)
+        stop, cloud_started, next_prepared = (threading.Event() for _ in range(3))
+        prepared, published, rows = [], [], []
+        first, second, third = [b["id"] for b in batches]
+
+        def prepare(project, batch, folder, automatic, stop_event, progress):
+            key = batch["id"]
+            self.assertFalse(automatic)
+            if key == second:
+                self.assertTrue(cloud_started.wait(3))
+                if interrupt:
+                    stop.set()
+                next_prepared.set()
+            if key == third:
+                self.assertIn(first, published)
+            prepared.append(key)
+            config = runner.engine.AutomationConfig(project.root, project.config, [batch["tile"]],
+                batch["start"], batch["end"], run_id=key, run_dir=folder)
+            state = runner.engine.ensure_run_state(config)
+            state.preflight_ok = True
+            runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(key, batch["tile"], "mosaic", "success"))
+            return state
+
+        def send(project, batch, files, progress):
+            key = batch["id"]
+            if key == first:
+                cloud_started.set()
+                self.assertTrue(next_prepared.wait(3))
+            self.assertEqual(list(files.values())[0][1], batch["expected"])
+            published.append(key)
+            rows.append(dict(asset_id=key, collection=self.config["destination_parent"], state="INGESTING",
+                             operation="task/" + key, receipt={"sources": batch["expected"]}))
+            return runner.engine.AutomationStageResult(key, batch["tile"], "upload", "success")
+
+        def reconcile(project, progress, **kwargs):
+            for row in rows:
+                row["state"] = "VERIFIED"
+
+        with ExitStack() as stack:
+            for module, attribute, replacement in [
+                (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                (runner, "storage_problem", lambda *_: ""), (runner, "execute_batch", prepare),
+                (runner, "cloud_rows", lambda p: rows), (overlap, "reconcile", reconcile),
+                (lookahead, "files_for_batch", lambda p, b, d: {d/"prepared.tif": ("fixture", b["expected"])}),
+                (lookahead, "publish", send)]:
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            plan = runner.run(self.project, stop)
+            if interrupt:
+                self.assertEqual(plan["pipeline"]["state"], "paused")
+                self.assertEqual(published, [first])
+                self.assertEqual(plan["batches"][1]["state"], "locally_ready")
+                stop.clear()
+                plan = runner.run(self.project, stop)
+            self.assertEqual(plan["pipeline"]["state"], "complete")
+            self.assertEqual([b["state"] for b in plan["batches"]], ["ee_verified"] * 3)
+            runner.run(self.project, stop)
+            self.assertEqual(prepared, [first, second, third])
+            self.assertEqual(published, prepared)
+
+    def test_grouped_pipeline_overlaps_real_threads_and_resumes_ready_batch(self):
+        self.exercise(HEMISPHERE, interrupt=True)
+
+    def test_exact_tile_pipeline_has_one_local_lookahead(self):
+        self.exercise(EXACT)
+
+    def test_prior_version_plan_and_default_keep_original_behavior(self):
+        self.assertFalse(LITE_DEFAULTS["prepare_one_ahead"])
+        self.assertNotIn("prepare_one_ahead", self.config["lite"])
+        self.config["lite"]["mode"] = "automatic"
+        self.assertFalse(overlap.enabled(self.config))
+        before = runner.science_identity(self.config)
+        self.config["lite"]["prepare_one_ahead"] = True
+        self.assertTrue(overlap.enabled(self.config))
+        self.assertEqual(runner.science_identity(self.config), before)
+        self.config["lite"]["mode"] = "prepare"
+        self.assertFalse(overlap.enabled(self.config))
+
+    def test_v010_exact_partial_checkpoint_finishes_in_its_original_folder(self):
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True)
+        batch = self.batch(state="paused")
+        folder = self.root / "00_logs/lite_runs" / batch["id"] / "automatic"
+        config = runner.engine.AutomationConfig(self.root, self.config, [batch["tile"]],
+            batch["start"], batch["end"], include_upload=True, run_id=batch["id"], run_dir=folder)
+        state = runner.engine.ensure_run_state(config)
+        state.preflight_ok = True
+        runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(state.run_id, batch["tile"], "extract", "success"))
+        batch["run_dir"] = str(folder)
+        self.save_plan([batch])
+        rows = []
+        def resume(project, current, directory, automatic, stop, progress):
+            self.assertTrue(automatic)
+            self.assertEqual(directory, folder)
+            self.assertEqual(runner.engine.load_automation_run_state(state.json_path).stage_results[0].stage, "extract")
+            rows.append(dict(asset_id="one", state="VERIFIED", receipt={"sources":current["expected"]}))
+            return state
+        with mock.patch.object(runner, "validate"), mock.patch.object(runner, "storage_problem", return_value=""), \
+             mock.patch.object(runner, "sync_and_cleanup"), mock.patch.object(overlap, "reconcile"), \
+             mock.patch.object(runner, "cloud_rows", side_effect=lambda _: rows), \
+             mock.patch.object(runner, "execute_batch", side_effect=resume) as execute, \
+             mock.patch.object(lookahead, "publish", side_effect=AssertionError("duplicate upload")):
+            plan = runner.run(self.project, threading.Event())
+            runner.run(self.project, threading.Event())
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(plan["pipeline"]["state"], "complete")
+
+    def test_four_year_statistics_reads_each_source_tile_once(self):
+        from swotflow_lite import statistics_details as details
+        from swotflow_lite.grouping import source_tile
+        batches = []
+        scans = []
+        for year in range(2023, 2027):
+            sources = {fixtures.name(day=f"{year}0920", scene=f"{i:03d}F").replace("UTM35L", tile): self.checksum
+                       for tile in ("UTM35L", "UTM35M") for i in range(500)}
+            batches.append(dict(expected=sources, tiles=["UTM35L", "UTM35M"], tile="UTM35S",
+                                start=f"{year}-09-20", end=f"{year}-09-20"))
+            for tile in ["UTM35L", "UTM35M"]:
+                scans.append(dict(tile=tile, start=f"{year}-01-01", end=f"{year}-12-31", preferred_files=500))
+        self.config["download"]["utm_tiles"] = ["UTM35L", "UTM35M"]
+        plan = dict(scope=details.requested_scope(self.config), science=runner.science_identity(self.config),
+                    scans=scans, batches=batches)
+        with mock.patch.object(details, "source_tile", wraps=source_tile) as parse:
+            tiles, years = details.period_rows(self.project, plan, {}, {})
+        self.assertEqual(parse.call_count, 4000)
+        self.assertEqual([row["pending"] for row in tiles], [2000, 2000])
+        self.assertEqual(len(years), 8)
+        self.assertTrue(all(row["catalogue_checked"] for row in years))
+
+    def test_global_cleanup_receipt_is_visible_once_after_resume(self):
+        from swotflow_lite.statistics_details import run_history
+        with mock.patch.object(runner.engine, "cleanup_stage", side_effect=[(2, 1024, []), (0, 0, [])]):
+            runner.cleanup_verified_mosaics(self.project)
+            runner.cleanup_verified_mosaics(self.project)
+        _, stages = run_history(self.project, {})
+        self.assertEqual([(r["stage"], r["tile"], r["deleted_files"], r["deleted_bytes"]) for r in stages],
+                         [("mosaic_cleanup", "ALL", 2, 1024)])
+
+    def test_session_keeps_os_lock_against_another_controller_thread(self):
+        def other():
+            with automation_lock(self.root):
+                pass
+        with automation_session(self.root), automation_lock(self.root), ThreadPoolExecutor(1) as pool:
+            with self.assertRaises(RuntimeError):
+                pool.submit(other).result()
+        other()
+
+
+class CloudHandoffTests(unittest.TestCase):
+    def setUp(self):
+        cloud_fixtures.CloudParallelTests.setUp(self)
+
+    def test_frozen_batch_uses_real_cloud_worker_and_journal(self):
+        cloud_fixtures.CloudParallelTests.add_items(self, 2)
+        second = self.items[1].local_file
+        files = {self.path: (self.proof["sha256"], self.proof["sources"])}
+        self.worker.prepared_files = files
+        self.assertEqual(self.worker.collect_input_files(), [self.path])
+        self.assertTrue(second.is_file())
+        self.transport.complete_after = 0
+        # The transfer engine uses real metadata, SHA, durable journal and cleanup.
+        # The fixture has no catalogue inventory, so supply just its selected upload item.
+        with mock.patch.object(runner, "make_cloud_worker", return_value=self.worker), \
+             mock.patch.object(self.worker, "build_upload_plan", return_value=[self.item]):
+            project = SimpleNamespace(config={"artifacts":{"report_csv":self.config.artifacts.report_csv}})
+            args = (project, {"id":"a", "tile":"UTM35L"}, files, lambda _: None)
+            self.assertEqual(lookahead.publish(*args).return_code, 0)
+            self.assertEqual(lookahead.publish(*args).return_code, 0)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertEqual(self.transport.objects, {})
+        self.assertEqual(set(self.transport.assets), {self.item.asset_id})
+        row, = self.worker.rows()
+        self.assertEqual((row["state"], row["receipt"]["sources"]), ("VERIFIED", self.proof["sources"]))
+        self.assertTrue(row["deleted_at"])
+
+    def test_changed_handoff_never_starts_a_transfer(self):
+        self.worker.prepared_files = {self.path: ("changed", self.proof["sources"])}
+        with self.assertRaisesRegex(ValueError, "changed after"):
+            self.worker.prepare(self.item)
+        self.assertFalse(self.transport.events)

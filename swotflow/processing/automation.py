@@ -1017,25 +1017,26 @@ def run_subprocess_stage(
             message = f"Could not start stage process: {exc}"
             log_handle.write(message + "\n")
             return 127, message
-        assert process.stdout is not None
-        for line in process.stdout:
-            log_handle.write(line)
-            log_handle.flush()
-            message = line.rstrip()
-            output_tail.append(message)
-            output_tail = output_tail[-20:]
-            if progress_callback is not None and message:
-                display_message = message
-                if message.startswith("GEEUP_PROGRESS\t"):
-                    parts = message.split("\t", 4)
-                    if len(parts) == 5:
-                        current, total = parts[2:4]
-                        if current.isdigit() and total.isdigit() and int(total) > 0:
-                            display_message = f"[{current}/{total}] {parts[4]}"
-                        else:
-                            display_message = parts[4]
-                progress_callback(tile, stage, "running", display_message)
-        return_code = process.wait()
+        with process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                log_handle.write(line)
+                log_handle.flush()
+                message = line.rstrip()
+                output_tail.append(message)
+                output_tail = output_tail[-20:]
+                if progress_callback is not None and message:
+                    display_message = message
+                    if message.startswith("GEEUP_PROGRESS\t"):
+                        parts = message.split("\t", 4)
+                        if len(parts) == 5:
+                            current, total = parts[2:4]
+                            if current.isdigit() and total.isdigit() and int(total) > 0:
+                                display_message = f"[{current}/{total}] {parts[4]}"
+                            else:
+                                display_message = parts[4]
+                    progress_callback(tile, stage, "running", display_message)
+        return_code = process.returncode
     return return_code, "\n".join(output_tail)
 
 

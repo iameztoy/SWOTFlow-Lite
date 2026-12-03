@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.10.0 — setup and workflow
+# SWOTFlow Lite v0.11.0 — setup and workflow
 
 ## First installation
 
@@ -49,7 +49,7 @@ Use a **new empty collection for a new Lite project**. To extend an existing col
 1. New project: choose a separate data folder; all downloaded, extracted, mosaic, log and history paths are created under it.
 2. In **Project**, select UTM tiles, the acquisition date range and GDAL Python. In **Cloud**, enter the Google Cloud project ID (for example, `hardy-tenure-383607`), the bare bucket name (`swot_hr100m`) and your EE ImageCollection ID. Use the comma-separated tile field, **Select on map…**, or check multiple continents and **Add checked continents**. **Use only checked continents** explicitly replaces the list. Leave **Mosaic grouping** at **Tile by tile (default)**, or choose the native zone/hemisphere option before the first plan.
 3. **Process** shows the grouping selected in Project. Choose **Mosaic compression** and your processing mode. Expand **Show performance, storage and cleanup settings** to set complete-mosaic/source-byte batch targets, the disk reserve, cleanup and the prepared-mosaic limit. Download network batches are a separate setting.
-   Automatic mode can optionally prepare the next batch while recorded EE ingestions finish. Keep the unfinished-batch limit at 2 initially. Cloud transfers accept 1–16 workers; the independent ingestion and staging limits still apply. See [batch overlap and worker tuning](batch-overlap.md).
+   Fully automatic mode offers ingestion overlap and a separate, default-off option to prepare one batch ahead locally during Cloud uploads. Reopen your existing project.yaml and use Start / Resume to apply this scheduling preference. Keep the unfinished-batch limit at 2 initially. Cloud transfers accept 1–16 workers; the independent ingestion and staging limits still apply. See [batch overlap and worker tuning](batch-overlap.md).
 4. Authenticate NASA in the launch console. Credentials are not saved by Lite.
 5. Catalogue / plan queries both official NASA catalogues and records every candidate and preferred-version selection. Review the expected batches. Refresh the plan when extending dates/tiles or reconciling publication changes.
 6. To continue directly after planning, check **Start / Resume automatically after a successful catalogue plan** before clicking **Catalogue / plan**. This is off by default and saved per project. A successful, nonempty plan starts the selected processing mode. A failed plan or a stop request during planning prevents the handoff. Reopening a project requires a new click on Catalogue / plan or Start / Resume.

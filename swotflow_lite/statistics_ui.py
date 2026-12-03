@@ -220,7 +220,7 @@ class StatisticsPanel(ttk.Frame):
 
     def filter_rows(self,reset: bool=True) -> None:
         query=self.query.get().strip().casefold()
-        self.filtered=[row for row in self.rows if not query or query in display(row).casefold()]
+        self.filtered = [row for row in self.rows if query in display(row).casefold()] if query else self.rows
         if reset:self.page=0
         self.page=min(self.page,max(0,(len(self.filtered)-1)//self.page_size));self.draw_page()
 

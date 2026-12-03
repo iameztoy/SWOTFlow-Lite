@@ -1,10 +1,9 @@
 """Bounded overlap with remote EE work; never run two local project writers."""
 from __future__ import annotations
 
-from copy import deepcopy
 import time
 
-from swotflow.project.lock import automation_lock
+from swotflow.project.lock import automation_lock, upload_lock
 from swotflow_lite.project import write_json
 
 ACTIVE = {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING", "INGESTING"}
@@ -13,7 +12,8 @@ ACTIVE = {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING", "INGESTING"}
 def enabled(config: dict) -> bool:
     """Older projects and manual preparation keep their existing behavior."""
     lite = config.get("lite", {})
-    return lite.get("mode") == "automatic" and lite.get("overlap_ee_ingestion", False)
+    return lite.get("mode") == "automatic" and (
+        lite.get("overlap_ee_ingestion", False) or lite.get("prepare_one_ahead", False))
 
 
 def completion_mode(config: dict) -> str:
@@ -22,19 +22,24 @@ def completion_mode(config: dict) -> str:
 
 def submitted(batch: dict, represented: dict, rows: list[dict]) -> bool:
     """Skip replay only when every exact source is verified or has a saved EE task."""
-    covered = dict(represented)
-    for row in rows:
-        if row["state"] == "INGESTING" and row.get("operation"):
-            for name, checksum in row["receipt"]["sources"].items():
-                if batch["expected"].get(name) == checksum:
-                    covered[name] = checksum
-    return bool(batch["expected"]) and all(covered.get(k) == v for k, v in batch["expected"].items())
+    return covered_by_task(batch, represented, submitted_sources(rows))
+
+
+def submitted_sources(rows: list[dict]) -> dict:
+    """Index active collection receipts once when reconciling an entire plan."""
+    return {name: checksum for row in rows if row["state"] == "INGESTING" and row.get("operation")
+            for name, checksum in row["receipt"]["sources"].items()}
+
+
+def covered_by_task(batch: dict, represented: dict, inflight: dict) -> bool:
+    return bool(batch["expected"]) and all(represented.get(k) == v or inflight.get(k) == v
+                                           for k, v in batch["expected"].items())
 
 
 def active_batches(plan: dict, rows: list[dict]) -> set[str]:
     """Count unfinished batches from durable operations, including uncertain outcomes."""
     sources = {name for row in rows if row["state"] in ACTIVE for name in row["receipt"]["sources"]}
-    return {b["id"] for b in plan["batches"] if sources.intersection(b["expected"])}
+    return {b["id"] for b in plan["batches"] if not sources.isdisjoint(b["expected"])} if sources else set()
 
 
 def reconcile(project: object, progress, *, context: dict | None = None) -> None:
@@ -46,7 +51,7 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
     """
     from swotflow_lite import runner
     context = {} if context is None else context
-    with automation_lock(project.root):
+    with automation_lock(project.root), upload_lock(project.root / "00_logs"):
         if "worker" not in context:
             context["worker"] = runner.make_cloud_worker(project)
         worker = context["worker"]
@@ -57,12 +62,7 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
         verified = frozenset((r['asset_id'], r['receipt'].get('token',''))
                              for r in worker.rows() if r['state']=='VERIFIED')
         if project.config["lite"]["cleanup_mosaics"] and context.get('cleaned') != verified:
-            config = deepcopy(project.config)
-            config.setdefault("cleanup", {}).update(mosaics_enabled=True, mosaic_policy="confirmed_ingestion")
-            for section in ("processing", "download"):
-                for key in ("acquisition_start_date", "acquisition_end_date"):
-                    config.get(section, {}).pop(key, None)
-            count, size, errors = runner.engine.cleanup_stage(config, "", "mosaic")
+            count, size, errors = runner.cleanup_verified_mosaics(project)
             if count or errors:
                 progress(f"Overlap cleanup: {count} verified files; {size/2**30:.3f} GiB; {len(errors)} retained errors.")
             if not errors:
@@ -77,16 +77,18 @@ def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, lis
     if conflicts:
         raise ValueError("Conflicting source ownership in EE; retain files and review before continuing.")
     confirmed = set() if on_verified else None
+    inflight = submitted_sources(rows)
+    active = active_batches(plan, rows)
     for batch in plan["batches"]:
         if runner.batch_verified(batch, represented):
             if confirmed is not None:
                 confirmed.add(batch["id"])
             batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
-        elif submitted(batch, represented, rows):
+        elif covered_by_task(batch, represented, inflight):
             batch.update(state="ee_pending", detail="EE tasks recorded; local and bucket files retained until verified.")
-        elif batch["state"] == "ee_pending" and not active_batches({"batches": [batch]}, rows):
+        elif batch["state"] == "ee_pending" and batch["id"] not in active:
             batch.update(state="attention", detail="EE ingestion remains incomplete; retained files and task errors are available for Resume.")
-    plan.setdefault("pipeline", {}).update(pending_batches=len(active_batches(plan, rows)))
+    plan.setdefault("pipeline", {}).update(pending_batches=len(active))
     write_json(project.root/"00_logs/lite_plan.json", plan)
     if on_verified:
         on_verified(confirmed)

@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.10.0
+# SWOTFlow Lite v0.11.0
 
 New Earth Engine mosaic names show the lowest and highest processing versions among their NASA inputs, for example `_MIN-PIC0-02_MAX-PGD0-01`. You can also filter the image properties `swot_processing_min` and `swot_processing_max`. The local mosaic manifest lists every contributing version.
 
@@ -32,6 +32,12 @@ Setup preserves an existing supported `.venv`. For a fresh installation it tries
 Follow [the Lite setup/workflow guide](docs/lite-setup.md), including Google billing and sign-in setup. Open **Cloud → Sign in with Google** on the computer running Lite. Approve access in your browser and choose **Check Cloud access**. This applies to new and existing projects without installing the Google Cloud CLI or providing a JSON key. Automatic TIFF uploads use the official Python Storage client’s `Blob.upload_from_filename()`. No bucket, collection or paid run is created just by opening the app. Existing GeeUp projects are not silently migrated.
 
 Choose an **empty EE collection for a new Lite project**. To add tiles/dates or switch between automatic and manual upload, reopen the same project with its retained history. Separate projects sharing a collection cannot establish each other's source lineage; unknown assets block collection completeness and safe local cleanup without discarding your own verified-upload counts.
+
+## Upgrading an existing work project
+
+1. In Process, choose **Stop after current stage** and wait for the run to finish stopping. Close Lite.
+2. For a Git installation, run `git pull --ff-only origin main` in the Lite application folder. For a ZIP installation, extract the v0.11.0 release and copy its application files into the existing application folder, keeping the installed `.venv`. This upgrade uses the v0.10.0 dependencies.
+3. Launch **Start_SWOTFlow_Lite.cmd**, choose **Open project** and select the existing data folder’s `project.yaml`. To enable lookahead, select **Process → Fully automatic → Prepare one batch ahead on disk during Cloud uploads**. Save settings, authenticate NASA for the session and choose **Start / Resume**. A scheduling change uses the existing catalogue plan, stage checkpoints and EE receipts.
 
 ## Storage and cleanup
 

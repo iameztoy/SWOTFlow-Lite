@@ -1,5 +1,8 @@
 """Small real-GDAL grouped workflow; NASA transport is a recorded synthetic fixture."""
 import hashlib
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -137,6 +140,8 @@ class GroupedRasterTests(unittest.TestCase):
                     proofs=[p for p in store.artifacts().values() if p['stage']=='mosaic']
                     self.assertEqual(len(proofs),1)
                     proof=proofs[0];output=Path(proof['path'])
+                    from swotflow_lite.lookahead import files_for_batch
+                    self.assertEqual(files_for_batch(project, batch, folder), {output: (proof["sha256"], batch["expected"])})
                     self.assertTrue(output.name.endswith('_n2.tif'))
                     self.assertEqual(proof['valid_source_count'], 2)
                     self.assertEqual(len(proof['sources']), 3)
@@ -166,6 +171,53 @@ class GroupedRasterTests(unittest.TestCase):
                          mock.patch.object(engine,'execute_command_result',side_effect=AssertionError('Cleaned Resume reprocessed')):
                         state=grouped.run_group_batch(project,batch,folder,False,stop,lambda _:None)
                     self.assertFalse(state.errors,state.errors)
+                    app_python = os.environ.get("SWOTFLOW_TEST_APP_PYTHON")
+                    if app_python:
+                        # Exercise the supported two-interpreter Windows installation.
+                        model.save_project(project)
+                        code = ("import json,sys; from pathlib import Path; "
+                                "from swotflow_lite.project import open_project; "
+                                "from tests.test_lite_grouped_rasters import GroupedRasterTests; "
+                                "GroupedRasterTests().check_cloud_handoff(open_project(Path(sys.argv[1])), "
+                                "json.load(sys.stdin), Path(sys.argv[2]), Path(sys.argv[3]))")
+                        child = subprocess.run([app_python, "-B", "-c", code, str(project.root), str(folder), str(output)],
+                            input=json.dumps(batch), text=True, capture_output=True, timeout=60)
+                        self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+
+    def check_cloud_handoff(self, project, batch, folder, output):
+        from swotflow_lite import lookahead, runner
+        from tests.test_cloud_upload import FakeTransport, MemorySecrets
+        remote = FakeTransport()
+        remote.complete_after = 0
+        remote.ee.data.listAssets.side_effect = lambda _: {"assets": list(remote.assets.values())}
+        remote.ee.data.listOperations.return_value = []
+        remote.upload_isolated = remote.upload
+        project.config.update(destination_parent="projects/example/assets/collection")
+        project.config["cloud_upload"].update(project="example-project", bucket="fixture-staging")
+        worker = runner.make_cloud_worker(project)
+        try:
+            worker.transport, worker.secrets = remote, MemorySecrets()
+            worker.config.execution.task_poll_seconds = .05
+            files = lookahead.files_for_batch(project, batch, folder)
+            with mock.patch.object(runner, "make_cloud_worker", return_value=worker):
+                result = lookahead.publish(project, batch, files, lambda _: None)
+            self.assertEqual(result.return_code, 0, result.message)
+            self.assertEqual(len(remote.assets), 1)
+            asset, = remote.assets.values()
+            self.assertEqual(asset["properties"]["swot_valid_source_count"], 2)
+            self.assertEqual(asset["properties"]["swot_source_count"], 3)
+            self.assertEqual(runner.verified_sources(project), batch["expected"])
+            self.assertEqual(remote.objects, {})
+            count, size, errors = runner.cleanup_verified_mosaics(project)
+            self.assertFalse(errors, errors)
+            self.assertGreater(count, 0)
+            self.assertFalse(output.exists())
+            self.assertFalse(output.with_suffix(".tfw").exists())
+            self.assertEqual(runner.verified_sources(project), batch["expected"])
+        finally:
+            for handler in list(worker.logger.handlers):
+                handler.close()
+                worker.logger.removeHandler(handler)
 
 
 if __name__=='__main__':unittest.main()

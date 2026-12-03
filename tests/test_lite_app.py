@@ -288,6 +288,17 @@ class LiteAppTests(unittest.TestCase):
         self.assertEqual(self.app.vars["max_pending_batches"].get(), "3")
         self.assertEqual(self.app.pending_options.winfo_manager(), "grid")
 
+    def test_one_ahead_is_optional_and_round_trips_without_replanning(self):
+        self.assertFalse(self.app.prepare_ahead.get())
+        self.app.mode.set("automatic"); self.app.prepare_ahead.set(True)
+        self.assertTrue(self.app.overlap_control.instate(["disabled"]))
+        self.assertTrue(self.app.save())
+        self.app.apply(model.open_project(self.project.root))
+        self.assertTrue(self.app.prepare_ahead.get())
+        self.assertEqual(self.project.config["upload"]["completion_mode"], "submit_and_continue")
+        self.app.mode.set("prepare")
+        self.assertFalse(self.app.ahead_control.winfo_manager())
+
     def test_hidden_invalid_overlap_edit_reuses_saved_limit(self):
         self.app.mode.set("automatic")
         self.app.overlap_ee.set(True)

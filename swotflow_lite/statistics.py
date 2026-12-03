@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from swotflow.project.insights import collect_project_insights
+from swotflow_lite.overlap import enabled, covered_by_task, submitted_sources
 from swotflow_lite.runner import verified_source_evidence, batch_verified, cloud_rows
 from swotflow_lite.statistics_details import collect_details
 from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups
@@ -70,10 +71,14 @@ def snapshot(project: object) -> dict:
     if lineage["status"] == "current":
         observed = lineage.get("observed_sources", {})
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
+    cloud = cloud_rows(project)
+    submitted = submitted_sources(cloud)
     rows = []
     for position, batch in enumerate(plan.get("batches", []), 1):
         count = sum(represented.get(k) == v for k,v in batch["expected"].items())
         state = "ee_verified" if batch_verified(batch, represented) else batch["state"]
+        if state in {"running", "cloud_uploading", "locally_ready"} and covered_by_task(batch, represented, submitted):
+            state = "ee_pending"
         if state == "ee_verified" and count != len(batch["expected"]):
             state = "ee_pending"
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),
@@ -83,7 +88,8 @@ def snapshot(project: object) -> dict:
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),
-               "Lite batch overlap": "enabled" if project.config.get('lite',{}).get('mode') == 'automatic' and project.config.get('lite',{}).get('overlap_ee_ingestion',False) else "disabled",
+               "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
+               "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":str(plan.get('pipeline',{}).get('state','sequential')),
                "Lite originals represented in last verified EE assets":str(verified),
                "Lite originals still awaiting verified EE coverage":str(len(expected)-verified),
@@ -93,11 +99,10 @@ def snapshot(project: object) -> dict:
                "Lite collection conflicting acquisition ownership":str(len(lineage["conflicts"])),
                "Lite plan scope":str(plan.get("scope", "Not planned")), **metrics}
     exact_count=len(input_groups(expected,EXACT)) if expected else 0
-    grouped_count=sum(b.get('groups',len(input_groups(b['expected'],b.get('grouping_mode',EXACT)))) for b in plan.get('batches',[]))
+    grouped_count=sum((b['groups'] if 'groups' in b else len(input_groups(b['expected'],b.get('grouping_mode',EXACT)))) for b in plan.get('batches',[]))
     metrics.update({'Lite planned mosaics':str(grouped_count),
                     'Lite mosaics with tile-by-tile grouping':str(exact_count),
                     'Lite planned asset reduction from grouping':str(exact_count-grouped_count)})
-    cloud = cloud_rows(project)
     from swotflow_lite.overlap import active_batches
     metrics['Lite ingestion batches awaiting verification'] = str(len(active_batches(plan, cloud))) if plan else '0'
     manual = [r for r in cloud if r.get("manual_import")]

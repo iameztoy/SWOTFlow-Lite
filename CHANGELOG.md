@@ -1,5 +1,11 @@
 # Release history
 
+## 0.11.0 - 3 December 2026
+
+- Added optional one-batch local preparation during Cloud uploads for automatic tile and zone processing. The default is off. A single Cloud publisher checks frozen TIFF and source receipts, honors staging and ingestion limits, and uses the existing metadata and guarded cleanup.
+- Start / Resume reuses the saved catalogue plan, verified assets, in-flight operations and completed local stages from v0.10.0. Processing batches and stage history record the handoff.
+- Statistics now indexes each preferred filename by its source tile once per coverage calculation. Automatic refresh backs off when snapshots take longer, and the live log limits its on-screen history. Full project records and exports remain available.
+
 ## 0.10.0 - 3 December 2026
 
 - Added calendar half-year and calendar year to the zone preparation window. Automatic mode sends each ready batch to Cloud Storage and Earth Engine. Existing byte and mosaic targets still apply, and previously started batches retain their checkpoints.

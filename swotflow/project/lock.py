@@ -4,17 +4,41 @@ from __future__ import annotations
 
 import os
 import stat
+from threading import local
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
 
+_session = local()
+
+
+@contextmanager
+def automation_session(project_root: Path) -> Iterator[None]:
+    """Own the OS lock across Cloud work and nested stages on the controller thread."""
+    with automation_lock(project_root):
+        previous = getattr(_session, "root", None)
+        _session.root = project_root.resolve()
+        try:
+            yield
+        finally:
+            _session.root = previous
+
+
 @contextmanager
 def automation_lock(project_root: Path) -> Iterator[None]:
     """Reject concurrent preflight/execution, including from another app instance."""
+    if getattr(_session, "root", None) == project_root.resolve():
+        yield
+        return
     path = project_root / "00_logs" / ".automation.lock"
     with _operation_lock(path, "Another preflight or automation run is using this project. Wait for it to finish."):
         yield
+
+
+def upload_lock(logs: Path):
+    """Exclude any other publisher, including the standalone upload command."""
+    return _operation_lock(logs / ".upload.lock", "Another upload/sync worker is using this project. Wait for it to finish.")
 
 
 @contextmanager

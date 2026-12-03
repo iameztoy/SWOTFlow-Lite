@@ -32,6 +32,7 @@ class LiteApp:
     def __init__(self, root: tk.Tk, *, auto_statistics: bool=True) -> None:
         self.root=root; self.project=None; self.busy=False
         self.auto_statistics=auto_statistics;self.stats_busy=False;self.stats_pending=False
+        self.stats_started=0.0;self.stats_interval=60.0
         self.stats_generation=0;self.stats_last=0.0;self.active_project=None
         self.events=Queue(); self.stop=threading.Event(); self.buttons=[]
         root.title(f"SWOTFlow Lite v{__version__}"); root.geometry("1120x820")
@@ -158,8 +159,13 @@ class LiteApp:
         self.overlap_control = ttk.Checkbutton(route, text="Prepare the next batch while EE ingests the previous one",
                                                variable=self.overlap_ee)
         self.overlap_control.grid(row=3, column=0, sticky="w")
+        self.prepare_ahead = tk.BooleanVar(value=False)
+        self.ahead_control = ttk.Checkbutton(route, text="Prepare one batch ahead on disk during Cloud uploads",
+                                             variable=self.prepare_ahead)
+        self.ahead_control.grid(row=4, column=0, sticky="w")
+        self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
-        self.pending_options.grid(row=4, column=0, sticky="w")
+        self.pending_options.grid(row=5, column=0, sticky="w")
         self.entry(self.pending_options, 0, "max_pending_batches", "Maximum unfinished ingestion batches (1–8)", "2")
         self.mode.trace_add("write", self.update_route_options)
         self.overlap_ee.trace_add("write", self.update_route_options)
@@ -240,9 +246,15 @@ class LiteApp:
                             if automatic else "Mosaics stay on disk until uploaded. Use Cloud to prepare and import a manual batch.")
         if automatic:
             self.overlap_control.grid()
+            self.ahead_control.grid()
+            self.overlap_control.configure(state="disabled" if self.prepare_ahead.get() else "normal")
+            if self.prepare_ahead.get():
+                self.route_help.set("One verified local batch can wait while Cloud sends the previous batch. "
+                                    "The staging cap and unfinished ingestion limit still apply.")
         else:
             self.overlap_control.grid_remove()
-        if automatic and self.overlap_ee.get():
+            self.ahead_control.grid_remove()
+        if automatic and (self.overlap_ee.get() or self.prepare_ahead.get()):
             self.pending_options.grid()
         else:
             self.pending_options.grid_remove()
@@ -381,6 +393,7 @@ class LiteApp:
         self.intermediate.set(l["cleanup_intermediates"]);self.mosaic_cleanup.set(l["cleanup_mosaics"])
         self.cloud_cleanup.set(cloud.get("delete_after_verification",True))
         self.start_after_plan.set(l.get("start_after_plan", False))
+        self.prepare_ahead.set(l.get("prepare_one_ahead", False))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
         self.title.set(f"SWOTFlow Lite v{__version__} — {project.root}")
         self.stats_generation+=1;self.statistics_panel.clear()
@@ -404,6 +417,7 @@ class LiteApp:
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
+            c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
             from swotflow_lite.overlap import completion_mode, enabled
             c["upload"]["completion_mode"] = completion_mode(c)
@@ -493,7 +507,7 @@ class LiteApp:
         """Refresh off the UI thread without stopping, starting or locking a pipeline."""
         if not self.project:return
         if self.stats_busy:self.stats_pending=True;return
-        self.stats_busy=True;self.stats_pending=False
+        self.stats_busy=True;self.stats_pending=False;self.stats_started=time.monotonic()
         context=self.stats_context();project=deepcopy(self.active_project or self.project)
         self.statistics_panel.summary.set("Refreshing local Statistics… processing continues independently.")
         def work() -> None:
@@ -505,7 +519,7 @@ class LiteApp:
         if self.auto_statistics and self.notebook.tab(self.notebook.select(),"text")=="Statistics":self.refresh_statistics()
 
     def poll_statistics(self) -> None:
-        if self.busy and not self.stats_busy and time.monotonic()-self.stats_last>=60 and self.notebook.tab(self.notebook.select(),"text")=="Statistics":
+        if self.busy and not self.stats_busy and time.monotonic()-self.stats_last>=self.stats_interval and self.notebook.tab(self.notebook.select(),"text")=="Statistics":
             self.refresh_statistics()
         self.root.after(30000,self.poll_statistics)
 
@@ -565,10 +579,15 @@ class LiteApp:
     def drain(self) -> None:
         """Marshal progress and results onto the Tk thread."""
         try:
+            deadline = time.monotonic() + 0.025
             for _ in range(150):
+                if time.monotonic() >= deadline:
+                    break
                 kind,value=self.events.get_nowait()
                 if kind in {"stats","stats_error","nasa_result"}:
                     context,payload=value;self.stats_busy=False;self.stats_last=time.monotonic()
+                    if kind in {"stats","stats_error"}:
+                        self.stats_interval=max(60.0, 3 * (self.stats_last-self.stats_started))
                     if context==self.stats_context():
                         if kind=="stats":self.statistics_panel.render(payload)
                         elif kind=="nasa_result":self.statistics_panel.show_search(payload)
@@ -591,7 +610,10 @@ class LiteApp:
                         if kind=="error":messagebox.showerror("Operation needs attention",value)
                         if self.auto_statistics:self.refresh_statistics()
         except Empty:pass
-        self.root.after(150,self.drain)
+        # Limit the text widget only. Full stage logs, Statistics and exports stay on disk.
+        if int(self.log.index("end-1c").split(".")[0]) > 3000:
+            self.log.configure(state="normal");self.log.delete("1.0", "1001.0");self.log.configure(state="disabled")
+        self.root.after(20 if not self.events.empty() else 150,self.drain)
 
     def close(self) -> None:
         if self.busy:

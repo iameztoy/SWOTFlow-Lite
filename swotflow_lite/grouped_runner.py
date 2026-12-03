@@ -54,14 +54,15 @@ def bind_selection(config: dict, batch: dict, scan_id: str = '') -> str:
     return selection[0]
 
 
-def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=None) -> None:
+def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=None) -> dict:
     """Require exact membership of every group, with current local or bound EE bytes."""
     mo = mosaic_config(config, root)
     store = VerificationStore(mo.manifest_csv.parent)
-    expected = {frozenset(sources): sources for sources in input_groups(batch['expected']).values()}
+    expected = {frozenset(sources): sources for sources in input_groups(batch['expected'], mo.grouping_mode).values()}
     if not expected:
         raise ValueError('A grouped processing batch must contain expected original inputs.')
     covered = set()
+    local = {}
     active = None
     artifacts=store.artifacts()
     for proof in artifacts.values():
@@ -73,6 +74,7 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
         if any(not artifacts.get(p) or artifacts[p]['sha256'] != h for p,h in proof['inputs'].items()):
             continue
         if artifact_current(proof,hash_cache=hash_cache):
+            local[Path(proof["path"])] = (proof["sha256"], sources)
             covered.add(membership)
         elif not Path(proof['path']).exists():
             if active is None:
@@ -81,6 +83,7 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
                 covered.add(membership)
     if covered != set(expected):
         raise ValueError('Grouped mosaic coverage is incomplete or changed. Expected full date/pass source membership; retain files for Resume.')
+    return local
 
 
 def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,

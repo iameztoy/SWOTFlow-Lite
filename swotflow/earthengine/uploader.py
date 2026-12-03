@@ -1252,7 +1252,9 @@ def configure_logging(config: AppConfig, verbose_override: bool) -> logging.Logg
 
     logger = logging.getLogger("ee_ui_uploader")
     logger.setLevel(logging.DEBUG)
-    logger.handlers.clear()
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
 
     file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setLevel(logging.DEBUG)
@@ -4478,10 +4480,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info("Project database: %s", database_path_for(config.artifacts.report_csv))
     logger.info("Artifacts directory: %s", config.artifacts.artifacts_dir)
 
-    from swotflow.project.lock import _operation_lock
+    from swotflow.project.lock import upload_lock
     from swotflow.earthengine.cloud.journal import read_rows
-    lock = config.artifacts.report_csv.parent / ".upload.lock"
-    with _operation_lock(lock, "Another upload/sync worker is using this project. Wait for it to finish."):
+    with upload_lock(config.artifacts.report_csv.parent):
         if config.upload.backend == "gcs":
             from swotflow.earthengine.cloud.worker import CloudUploader
             uploader_type = CloudUploader
