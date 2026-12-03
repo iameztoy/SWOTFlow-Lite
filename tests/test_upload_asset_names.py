@@ -143,6 +143,12 @@ class UploadAssetNameTests(unittest.TestCase):
         self.assertFalse(unresolved)
         self.assertEqual([r["filename"] for r in ranged_sources], [r["filename"] for r in represented])
         self.assertEqual(ranged_sources[0]["asset_id"], new_asset["id"])
+        counted_row = dict(row, output_file=row["output_file"][:-4] + "_n1.tif")
+        counted_asset = dict(new_asset, id=new_asset["id"] + "_n1")
+        counted_sources, unresolved = represented_inputs({"collection": COLLECTION, "assets": [counted_asset]}, [counted_row])
+        self.assertFalse(unresolved)
+        self.assertEqual([r["filename"] for r in counted_sources], [r["filename"] for r in represented])
+        self.assertEqual(counted_sources[0]["asset_id"], counted_asset["id"])
         conflicting = dict(row, output_file=row["output_file"].replace("_to_PGD0-01", "_to_PGD0-02"))
         self.assertNotIn(stem, index_mosaic_lineage([row, conflicting]))
 

@@ -184,7 +184,8 @@ class VerificationStore:
             r = db.execute("SELECT payload FROM artifacts WHERE path=? ORDER BY seq DESC LIMIT 1", (str(path.resolve()),)).fetchone()
             return mapped_receipt(db, json.loads(r[0])) if r else None
 
-    def record_artifact(self, stage: str, path: Path, inputs: list[Path], config: Any, run_id: str, grid: dict) -> dict:
+    def record_artifact(self, stage: str, path: Path, inputs: list[Path], config: Any, run_id: str, grid: dict,
+                        *, valid_source_count: int | None = None) -> dict:
         """Bind output bytes to exact input bytes, source versions and runtime."""
         sources: dict[str, dict] = {}
         input_hashes = {}
@@ -214,6 +215,10 @@ class VerificationStore:
                  "auxiliary_hashes": auxiliary_hashes(path), "input_auxiliaries": input_auxiliaries,
                  "run_id": run_id, "grid": grid, "utc": utc_now(), "verification": "structural_and_file_identity"}
         if stage == "mosaic":
+            if valid_source_count is not None:
+                if not 0 <= valid_source_count <= len(sources) or len(inputs) != len(sources):
+                    raise ValueError("Measured count does not agree with the verified mosaic source list.")
+                proof["valid_source_count"] = valid_source_count
             proof["selection_scan_id"] = getattr(config, "selection_scan_id", "")
             # File encoding is recorded, but is not a scientific reuse key.
             # Existing verified mosaics must not be rebuilt merely to compress.

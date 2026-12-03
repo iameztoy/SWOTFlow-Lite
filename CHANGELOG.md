@@ -1,5 +1,11 @@
 # Release history
 
+## 0.10.0 - 3 December 2026
+
+- Added calendar half-year and calendar year to the zone preparation window. Automatic mode sends each ready batch to Cloud Storage and Earth Engine. Existing byte and mosaic targets still apply, and previously started batches retain their checkpoints.
+- New verified local TIFFs and standard Earth Engine mosaic names carry an `_n` suffix counting inputs with at least one usable WSE/quality pair. Lite records this during the existing merge. Empty inputs remain in the per-mosaic source history, including for all-empty mosaics. Statistics exposes the measured count alongside total inputs.
+- Earth Engine receives numeric `swot_valid_source_count` and `swot_source_count` properties for measured mosaics. Previously recorded asset names retain their identity on Resume. If a custom name has room only for the processing range, the count remains available in the properties.
+
 ## 0.9.1 - 2 December 2026
 
 - New Earth Engine mosaic names show the minimum and maximum source processing versions. Standard names mark the endpoints with `MIN-` and `MAX-`, including when the values are equal. Both values are also recorded in the image properties. Local TIFFs and source manifests retain their full names.

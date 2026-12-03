@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.9.1 — setup and workflow
+# SWOTFlow Lite v0.10.0 — setup and workflow
 
 ## First installation
 
@@ -96,6 +96,9 @@ Choose a processing window:
 - **Adaptive (existing size limits)** preserves the previous batching behavior and remains the default.
 - **Half-month (1–15 / 16–end)** prevents a new batch from crossing a calendar half-month boundary. The second half can contain 16 days.
 - **Calendar month** prevents a new batch from crossing a month boundary.
+- **Calendar half-year** uses January–June and July–December. **Calendar year** ends at 31 December. Only the selected dates are processed.
+
+Choose **Fully automatic upload and Earth Engine ingestion** to upload each ready batch. The next batch can prepare during ingestion if overlap is enabled. Rebuild the catalogue plan after changing the window. Started batches keep their checkpoints.
 
 These are maximum preparation windows, not temporal aggregation. Each UTC acquisition-start date/cycle/pass still creates its own native 100 m mosaic, with paired elevation/quality and the existing version priority. Source-byte and mosaic-count limits can produce smaller batches inside any window. A complete date is never split merely to satisfy a size target. If even one whole day exceeds the source limit or estimated disk headroom, processing pauses explicitly; no incomplete mosaic is silently accepted.
 

@@ -130,7 +130,10 @@ class StatisticsTests(unittest.TestCase):
     def test_manual_and_automatic_cloud_history_preserves_cleanup_fields_without_session(self):
         rows=[{'asset_id':'a','state':'VERIFIED','receipt':{'sources':self.represented},'deleted_at':'today','session_uri':'SECRET'},
               {'asset_id':'b','state':'FAILED','manual_import':{'generation':12,'cleanup_error':'retained'},'size':50}]
+        rows[0]['manifest'] = {'properties': {'swot_valid_source_count': 0}}
         table=details.cloud_table(rows)
+        self.assertEqual(table[0]['valid_source_count'], 0)
+        self.assertEqual(table[1]['valid_source_count'], '')
         self.assertEqual(table[0]['cloud_deleted_at'],'today');self.assertEqual(table[0]['source_count'],2)
         self.assertEqual(table[1]['route'],'manual import');self.assertEqual(table[1]['cleanup_error'],'retained')
         self.assertNotIn('SECRET',json.dumps(table))

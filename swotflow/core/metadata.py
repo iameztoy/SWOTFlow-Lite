@@ -56,8 +56,17 @@ _EE_MOSAIC_RANGE = re.compile(
 )
 
 
+def split_mosaic_count(stem: str) -> tuple[str, int | None]:
+    """Split the measured nonempty-source suffix of a versioned mosaic only."""
+    base, sep, count = stem.rpartition("_n")
+    if sep and count.isascii() and count.isdecimal() and "_MOSA_" in base and ("_PV" in base or "_MAX-" in base):
+        return base, int(count)
+    return stem, None
+
+
 def expand_mosaic_asset_stem(stem: str) -> str:
     """Recover the local SWOT fields from a compact Earth Engine mosaic name."""
+    stem, _ = split_mosaic_count(stem)
     if not stem.startswith("SWOT_") or stem.startswith("SWOT_L2_HR_Raster_"):
         return stem
     match = _EE_MOSAIC_RANGE.fullmatch(stem)
@@ -75,7 +84,8 @@ def ranged_mosaic_asset_stem(stem: str) -> str:
     """Keep both version endpoints and preserve nonstandard descriptor fields."""
     if not stem.startswith("SWOT_L2_HR_Raster_") or "_PV" not in stem:
         return stem
-    parsed = parse_swot_l2_hr_raster_metadata(stem + ".tif")
+    base, count = split_mosaic_count(stem)
+    parsed = parse_swot_l2_hr_raster_metadata(base + ".tif")
     if not parsed or not parsed.fields.get("processing_min"):
         return stem
     f = parsed.fields
@@ -83,8 +93,8 @@ def ranged_mosaic_asset_stem(stem: str) -> str:
     high = f["processing_max"].replace("_", "-")
     candidate = (f"SWOT_{f['grid_resolution']}_{f['coordinate_system']}_{f['cycle_id']}_{f['pass_id']}"
                  f"_MOSA_{f['range_beginning']}_{f['range_ending']}_MIN-{low}_MAX-{high}")
-    if expand_mosaic_asset_stem(candidate) == stem:
-        return candidate
+    if expand_mosaic_asset_stem(candidate) == base:
+        return candidate if count is None else f"{candidate}_n{count}"
     return stem.replace("SWOT_L2_HR_Raster_", "SWOT_", 1)
 
 
@@ -94,6 +104,7 @@ def compact_mosaic_asset_stem(stem: str) -> str:
     The complete filename and version range remain in the local manifest and
     upload properties. Short names and the legacy, parseable SWOT stem stay intact.
     """
+    stem, _ = split_mosaic_count(stem)
     if len(stem) <= EE_ASSET_COMPONENT_LIMIT:
         return stem
     parsed = parse_swot_l2_hr_raster_metadata(stem + ".tif")
@@ -123,7 +134,8 @@ def index_mosaic_lineage(rows: list[dict]) -> dict[str, dict]:
         stem = PureWindowsPath(row.get("output_file", "")).stem
         if not stem:
             continue
-        for key in {stem, compact_mosaic_asset_stem(stem), ranged_mosaic_asset_stem(stem)}:
+        base, _ = split_mosaic_count(stem)
+        for key in {stem, base, compact_mosaic_asset_stem(base), ranged_mosaic_asset_stem(base), ranged_mosaic_asset_stem(stem)}:
             if key in ambiguous:
                 continue
             if key in indexed and indexed[key] != row:

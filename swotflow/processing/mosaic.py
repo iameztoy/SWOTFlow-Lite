@@ -21,7 +21,7 @@ from swotflow.core.gdal import REQUIRED_GDAL_DRIVERS, current_process_gdal_check
 from swotflow.project.database import dataset_for_path, read_project_rows, upsert_project_rows
 from swotflow.processing.download import normalize_utm_tiles
 from swotflow.processing.encoding import normalize_compression, lossless_creation_options
-from swotflow.core.metadata import processing_version_summary
+from swotflow.core.metadata import processing_version_summary, split_mosaic_count
 from swotflow.core.metadata import ParsedMetadata, parse_swot_l2_hr_raster_metadata, swot_product_rank, product_identity_key, processing_level_rank
 from swotflow.project.manifest import (
     source_signature,
@@ -77,6 +77,7 @@ REPORT_COLUMNS = [
     "status",
     "output_file",
     "input_count",
+    "valid_source_count",
     "original_input_count",
     "excluded_input_count",
     "cycle_id",
@@ -172,6 +173,8 @@ class MosaicGroup:
     key: MosaicGroupKey
     sources: List[MosaicSource]
     output_file: Path
+    append_valid_count: bool = False
+    valid_source_count: int | None = None
 
 
 @dataclass
@@ -448,21 +451,35 @@ def build_mosaic_plan(config: MosaicConfig) -> MosaicPlan:
             grouped.setdefault(group_key(chosen.metadata, config), []).append(chosen)
 
     groups = []
-    existing_names = set(read_mosaic_manifest(config.manifest_csv))
+    manifest = read_mosaic_manifest(config.manifest_csv)
+    existing_names = {name for name, row in manifest.items() if mosaic_manifest_completed(row) or row.get("output_exists") == "yes"}
+    counted_names: dict[str, set[str]] = {}
+    disk_names = {path.name for path in config.output_folder.glob("*.tif")}
+    for name in existing_names | disk_names:
+        base, count = split_mosaic_count(Path(name).stem)
+        if count is not None:
+            counted_names.setdefault(base, set()).add(name)
     for key, sources in sorted(grouped.items(), key=lambda item: group_sort_key(item[0])):
         sorted_sources = sorted(sources, key=lambda source: source.path.name.lower())
         stem = build_output_stem(sorted_sources, key)
         legacy_stem = stem.rsplit("_PV", 1)[0]
         # Do not rename existing products or create a second asset merely because
         # a new app release makes processing ranges visible in new filenames.
-        if (f"{legacy_stem}.tif" in existing_names
-                or (config.output_folder / f"{legacy_stem}.tif").exists()):
+        saved = counted_names.get(stem, set())
+        has_legacy = f"{legacy_stem}.tif" in existing_names or f"{legacy_stem}.tif" in disk_names
+        has_range = f"{stem}.tif" in existing_names or f"{stem}.tif" in disk_names
+        if saved and (len(saved) > 1 or has_legacy or has_range):
+            raise ValueError(f"Conflicting local mosaic names for {stem}. Review the existing outputs before resuming.")
+        if saved:
+            stem = Path(next(iter(saved))).stem
+        elif has_legacy:
             stem = legacy_stem
         groups.append(
             MosaicGroup(
                 key=key,
                 sources=sorted_sources,
                 output_file=config.output_folder / f"{stem}.tif",
+                append_valid_count=config.verified_workflow and not (saved or has_legacy or has_range),
             )
         )
     return MosaicPlan(groups=groups, report_rows=report_rows)
@@ -530,7 +547,7 @@ def write_mosaic_manifest(config: MosaicConfig, rows: Iterable[Dict[str, str]]) 
                            "excluded_input_files", "excluded_reasons", "excluded_input_count",
                            "range_beginning", "range_ending", "crid", "product_counter", "mixed_crid",
                            "source_crids", "source_product_counters", "dominant_crid", "preferred_crid",
-                           "processing_min", "processing_max", "processing_levels")
+                           "processing_min", "processing_max", "processing_levels", "valid_source_count")
         saved_lineage = {column: previous.get(column, "") for column in lineage_columns}
         previous.update(row)
         if row.get("status") == "STALE_EXISTS":
@@ -647,13 +664,20 @@ def preflight_mosaic_group(
             signature,
         )
 
+    if not config.verified_workflow and manifest_row and previous_signature == signature:
+        previous_count = manifest_row.get("valid_source_count", "")
+        if previous_count.isdecimal():
+            group.valid_source_count = int(previous_count)
     if group.output_file.exists() and not config.overwrite:
         stale = bool(previous_signature and previous_signature != signature)
         if config.verified_workflow:
             from swotflow.verification.pipeline import VerificationStore
-            stale = not VerificationStore(config.manifest_csv.parent).reusable(
+            store = VerificationStore(config.manifest_csv.parent)
+            stale = not store.reusable(
                 "mosaic", group.output_file, [s.path for s in group.sources], config
             )
+            if not stale:
+                group.valid_source_count = (store.artifact(group.output_file) or {}).get("valid_source_count")
         # A written output without a receipt is not reusable. Rebuild only the
         # exact recorded group whose verification write failed from contention;
         # never bless existing bytes or enable blanket overwrite on Resume.
@@ -807,12 +831,15 @@ def execute_mosaic_group(group: MosaicGroup, config: MosaicConfig, signature: st
             store = VerificationStore(config.manifest_csv.parent)
             ds = require_gdal().Open(str(group.output_file))
             try:
+                if group.valid_source_count is not None and ds.GetMetadataItem("SWOTFLOW_VALID_SOURCE_COUNT") != str(group.valid_source_count):
+                    raise ValueError("The mosaic TIFF does not record the measured valid source count.")
                 grid = {"transform": list(ds.GetGeoTransform()), "crs": ds.GetProjectionRef(),
                         "width": ds.RasterXSize, "height": ds.RasterYSize, "bands": ds.RasterCount}
             finally:
                 ds = None
             run_id = config.verification_run_id or store.begin_run("mosaic", config)
-            store.record_artifact("mosaic", group.output_file, [s.path for s in group.sources], config, run_id, grid)
+            store.record_artifact("mosaic", group.output_file, [s.path for s in group.sources], config, run_id, grid,
+                                  valid_source_count=group.valid_source_count)
         except Exception as exc:
             row["status"] = "ERROR_VERIFICATION"
             row["message"] = str(exc)
@@ -1200,6 +1227,20 @@ def apply_output_band_metadata(dataset: Any) -> None:
         dataset.GetRasterBand(2).SetDescription("wse_qual")
 
 
+def promote_counted_mosaic(temp_output: Path, group: MosaicGroup, config: MosaicConfig) -> None:
+    """Choose the final name only after the paired merge has measured every input."""
+    destination = group.output_file
+    _, recorded = split_mosaic_count(destination.stem)
+    if recorded is not None and recorded != group.valid_source_count:
+        raise ValueError(f"Measured source count differs from the recorded mosaic name: {destination.name}. Review replacement.")
+    if group.append_valid_count and group.valid_source_count is not None:
+        destination = destination.with_stem(f"{destination.stem}_n{group.valid_source_count}")
+        if destination.exists():
+            raise FileExistsError(f"Counted mosaic already exists: {destination}")
+    promote_temporary_output(temp_output, destination, config)
+    group.output_file = destination
+
+
 def copy_singleton(group: MosaicGroup, config: MosaicConfig) -> None:
     """Write a single-file group to the output folder using the mosaic output name."""
     gdal = require_gdal()
@@ -1221,13 +1262,13 @@ def copy_singleton(group: MosaicGroup, config: MosaicConfig) -> None:
         if out_ds is None:
             raise RuntimeError(f"Could not write singleton output: {group.output_file}")
         if out_ds.RasterCount == 2:
-            rewrite_quality_band(out_ds, [source_ds], out_ds.GetRasterBand(1).GetNoDataValue(),
-                                 out_ds.GetRasterBand(2).GetNoDataValue())
+            group.valid_source_count = rewrite_quality_band(out_ds, [source_ds], out_ds.GetRasterBand(1).GetNoDataValue(),
+                                                           out_ds.GetRasterBand(2).GetNoDataValue())
         source_ds = None
         apply_output_band_metadata(out_ds)
         out_ds.FlushCache()
         out_ds = None
-        promote_temporary_output(temp_output, group.output_file, config)
+        promote_counted_mosaic(temp_output, group, config)
         promoted = True
     finally:
         source_ds = None
@@ -1305,7 +1346,7 @@ def rewrite_quality_band(
     aligned_sources: Sequence[Any],
     band1_nodata: Any,
     band2_nodata: Any,
-) -> None:
+) -> int:
     """Write paired WSE/quality blocks, choosing lowest quality, stable first tie.
 
     The historical function name is retained for callers, but BOTH bands are
@@ -1335,6 +1376,7 @@ def rewrite_quality_band(
         if not (converted == common_nodata or (np.isnan(converted) and np.isnan(common_nodata))):
             raise ValueError("Shared nodata is not representable in both output bands")
         band.SetNoDataValue(common_nodata)
+    nonempty = [False] * len(aligned_sources)
     for y in range(0, output_dataset.RasterYSize, block_rows):
         rows = min(block_rows, output_dataset.RasterYSize - y)
         for x in range(0, output_dataset.RasterXSize, block_cols):
@@ -1342,7 +1384,7 @@ def rewrite_quality_band(
             elevation = np.full((rows, cols), common_nodata, dtype=elevation_dtype)
             quality = np.full((rows, cols), common_nodata, dtype=quality_dtype)
             assigned = np.zeros((rows, cols), dtype=bool)
-            for source in aligned_sources:
+            for index, source in enumerate(aligned_sources):
                 wband, qband = source.GetRasterBand(1), source.GetRasterBand(2)
                 wse, qa = wband.ReadAsArray(x, y, cols, rows), qband.ReadAsArray(x, y, cols, rows)
                 if wse is None or qa is None:
@@ -1351,6 +1393,8 @@ def rewrite_quality_band(
                             & np.isin(qa, (0, 1, 2, 3))
                             & (wband.GetMaskBand().ReadAsArray(x, y, cols, rows) != 0)
                             & (qband.GetMaskBand().ReadAsArray(x, y, cols, rows) != 0))
+                if not nonempty[index] and eligible.any():
+                    nonempty[index] = True
                 choose = eligible & ((~assigned) | (qa < quality))
                 elevation[choose], quality[choose] = wse[choose], qa[choose]
                 assigned[choose] = True
@@ -1358,8 +1402,10 @@ def rewrite_quality_band(
             quality_band.WriteArray(quality, x, y)
     apply_output_band_metadata(output_dataset)
     output_dataset.SetMetadataItem("SWOTFLOW_OVERLAP_RULE", "paired-lowest-quality-v2")
+    output_dataset.SetMetadataItem("SWOTFLOW_VALID_SOURCE_COUNT", str(sum(nonempty)))
     elevation_band.FlushCache()
     quality_band.FlushCache()
+    return sum(nonempty)
 
 
 def merge_group(group: MosaicGroup, config: MosaicConfig) -> None:
@@ -1427,10 +1473,10 @@ def merge_group(group: MosaicGroup, config: MosaicConfig) -> None:
             output_dataset,
             gdal,
         )
-        rewrite_quality_band(output_dataset, aligned_sources, band1_nodata, band2_nodata)
+        group.valid_source_count = rewrite_quality_band(output_dataset, aligned_sources, band1_nodata, band2_nodata)
         output_dataset.FlushCache()
         output_dataset = None
-        promote_temporary_output(temp_output, group.output_file, config)
+        promote_counted_mosaic(temp_output, group, config)
         promoted = True
     finally:
         for index in range(len(aligned_sources)):
@@ -1486,7 +1532,8 @@ def report_row_for_group(
         source_product_counters=diagnostics["source_product_counters"],
         dominant_crid=diagnostics["dominant_crid"],
         preferred_crid=diagnostics["preferred_crid"],
-    ), **processing_version_summary(fields)}
+    ), **processing_version_summary(fields),
+        "valid_source_count": "" if group.valid_source_count is None else str(group.valid_source_count)}
 
 
 def crid_diagnostics(fields: Sequence[Dict[str, str]]) -> Dict[str, str]:

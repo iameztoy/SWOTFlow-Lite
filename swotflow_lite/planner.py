@@ -40,6 +40,10 @@ def group_batches(granules: list[DownloadGranule], *, target: int, source_gib: f
     if window not in WINDOWS.values():
         raise ValueError("Unsupported processing window: " + window)
     def window_key(day: str) -> str:
+        if window == "year":
+            return day[:4]
+        if window == "half_year":
+            return day[:4] + ("-H1" if day[5:7] <= "06" else "-H2")
         if window == "month":
             return day[:7]
         if window == "half_month":
@@ -63,8 +67,11 @@ def group_batches(granules: list[DownloadGranule], *, target: int, source_gib: f
         raise ValueError("A Lite batch must stay within one native tile or zone/hemisphere.")
     result: list[dict] = []
     active: list = []
+    active_keys = set()
+    active_bytes = 0
 
     def finish() -> None:
+        nonlocal active_bytes
         if not active:
             return
         files = sorted(product_name(g.file_name) for _, g, _ in active)
@@ -79,14 +86,18 @@ def group_batches(granules: list[DownloadGranule], *, target: int, source_gib: f
                        "oversized_day": volume > source_gib * 2**30 or groups > target,
                        "state": "pending", "detail": "", "processing_window": window})
         active.clear()
+        active_keys.clear()
+        active_bytes = 0
 
     for day, rows in sorted(days.items()):
         day_bytes = sum(expected[product_name(g.file_name)]["size"] for g, _ in rows)
-        groups = {k for _, _, k in active} | {k for _, k in rows}
-        size = sum(expected[product_name(g.file_name)]["size"] for _, g, _ in active)
-        if active and (window_key(day) != window_key(active[0][0]) or len(groups) > target or size + day_bytes > source_gib * 2**30):
+        day_keys = {k for _, k in rows}
+        if active and (window_key(day) != window_key(active[0][0]) or len(active_keys) + len(day_keys - active_keys) > target
+                       or active_bytes + day_bytes > source_gib * 2**30):
             finish()
         active.extend((day, granule, key) for granule, key in rows)
+        active_keys.update(day_keys)
+        active_bytes += day_bytes
     finish()
     return result
 

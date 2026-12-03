@@ -656,7 +656,10 @@ def completed_mosaic_output_names(config: Mapping[str, Any]) -> set[str]:
             continue
         name = Path(str(row.get("output_file", "") or "")).name
         if name:
-            output_names.add(name)
+            # Catalogue previews know the acquisition group before any pixel count exists.
+            stem = Path(name).stem
+            parsed = parse_swot_l2_hr_raster_metadata(name)
+            output_names.add(stem.partition("_PV")[0] + ".tif" if parsed and parsed.fields.get("processing_min") else name)
     return output_names
 
 

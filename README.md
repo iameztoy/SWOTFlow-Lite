@@ -1,6 +1,8 @@
-# SWOTFlow Lite v0.9.1
+# SWOTFlow Lite v0.10.0
 
 New Earth Engine mosaic names show the lowest and highest processing versions among their NASA inputs, for example `_MIN-PIC0-02_MAX-PGD0-01`. You can also filter the image properties `swot_processing_min` and `swot_processing_max`. The local mosaic manifest lists every contributing version.
+
+New verified mosaics carry a suffix such as `_n3` when three source files each contain at least one usable elevation/quality pixel. The count includes valid observations covered by a better-quality source in an overlap. The Earth Engine properties `swot_valid_source_count` and `swot_source_count` give the measured count and the total input count, respectively. All selected files remain in the provenance record, including empty inputs. Historical mosaics without a measurement show a blank count in Statistics.
 
 **Statistics → Runs and updates → Update summary** shows the added dates, newly selected sources, local processing and EE outcomes for each saved plan. Select **Update mosaics** or **Update NASA files** for the individual records.
 
@@ -50,7 +52,7 @@ The offline map uses the existing bundled UTM grid and continent presets, plus p
 
 ## Processing scope
 
-For zone grouping, **Process** shows the selected bands in processing order and the adaptive, half-month or calendar-month preparation window. Each zone/hemisphere goes through the requested dates before the next group. See [zone scheduling and Resume](docs/lite-setup.md#zone-processing-in-the-process-tab).
+For zone grouping, choose adaptive, half-month, calendar month, calendar half-year or calendar year in **Process → Zone processing → Preparation window**. Choose **Fully automatic upload and Earth Engine ingestion** to send each ready batch through the bucket to Earth Engine. File-size and mosaic-count limits can end a batch earlier. Each zone/hemisphere goes through the requested dates before the next group. See [zone scheduling and Resume](docs/lite-setup.md#zone-processing-in-the-process-tab).
 
 **Project → Mosaic grouping** defaults to **Tile by tile**. The optional **Original projection / group UTM latitude bands by hemisphere** combines the selected latitude-band tiles within each numbered UTM zone and hemisphere, separately for each UTC acquisition-start date, cycle and pass. Outputs use the full app's `UTM36N` / `UTM36S` convention (north/south); their original source bands remain recorded. No reprojection is performed: north uses EPSG:326xx and south EPSG:327xx, at 100 m. Lowest-quality-code selection keeps elevation and quality paired.
 

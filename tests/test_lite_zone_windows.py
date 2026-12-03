@@ -62,6 +62,15 @@ class ZoneWindowTests(unittest.TestCase):
         self.assertEqual(len(batches),2)
         self.assertTrue(all(b['oversized_day'] and len(b['expected'])==2 for b in batches))
 
+    def test_calendar_half_year_and_year_respect_partial_ranges_and_batch_limits(self):
+        files = self.granules(['20240629','20240630','20240701','20241231','20250101'])
+        self.assertEqual([b['groups'] for b in self.batches(files, 'half_year')], [2, 2, 1])
+        self.assertEqual([b['groups'] for b in self.batches(files, 'year')], [4, 1])
+        split = self.batches(files, 'year', target=2)
+        self.assertEqual([b['groups'] for b in split], [2, 2, 1])
+        self.assertEqual([b['start'] for b in split], ['2024-06-29','2024-07-01','2025-01-01'])
+        self.assertEqual(sum(len(b['expected']) for b in split), len(files))
+
     def test_unordered_dates_are_stable_and_invalid_window_rejected(self):
         files=self.granules(['20230301','20230115','20230101'])
         self.assertEqual(self.batches(files,'month'),self.batches(list(reversed(files)),'month'))

@@ -15,6 +15,53 @@ except ImportError:
 
 @unittest.skipIf(gdal is None,'Run with configured GDAL Python')
 class GroupedRasterTests(unittest.TestCase):
+    def test_empty_singleton_keeps_zero_count_and_world_file_on_resume(self):
+        from swotflow.processing import mosaic
+        from tests.test_lite_grouping import name
+        gdal.UseExceptions()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / Path(name('UTM35L')).with_suffix('.tif')
+            ds = gdal.GetDriverByName('GTiff').Create(str(source), 2, 2, 2, gdal.GDT_Float32)
+            ds.SetGeoTransform((500050,100,0,900050,0,-100))
+            for idx in (1, 2):
+                band = ds.GetRasterBand(idx)
+                band.SetNoDataValue(-9999)
+                band.Fill(-9999)
+            ds = band = None
+            config = mosaic.MosaicConfig(root, root/'out', manifest_csv=root/'logs'/'mosaic_manifest.csv',
+                                         verified_workflow=True)
+            group, = mosaic.build_mosaic_plan(config).groups
+            mosaic.copy_singleton(group, config)
+            self.assertTrue(group.output_file.name.endswith('_n0.tif'))
+            self.assertTrue(group.output_file.with_suffix('.tfw').exists())
+            rebuilt, = mosaic.build_mosaic_plan(config).groups
+            self.assertEqual(rebuilt.output_file, group.output_file)
+            self.assertEqual(gdal.Open(str(group.output_file)).GetMetadataItem('SWOTFLOW_VALID_SOURCE_COUNT'), '0')
+
+    def test_nonempty_source_count_uses_paired_candidates_before_overlap(self):
+        from swotflow.processing.mosaic import rewrite_quality_band
+        gdal.UseExceptions()
+        def raster():
+            ds = gdal.GetDriverByName('MEM').Create('', 1024, 2, 2, gdal.GDT_Float32)
+            for index in (1, 2):
+                band = ds.GetRasterBand(index)
+                band.SetNoDataValue(-9999)
+                band.Fill(-9999)
+            return ds
+        empty, winner, loser, masked = (raster() for _ in range(4))
+        for ds, value, qa in ((empty, 17, 255), (winner, 20, 1), (loser, 21, 3), (masked, 22, 0)):
+            for index, v in ((1,value), (2,qa)):
+                ds.GetRasterBand(index).WriteArray(np.array([[v]], np.float32), 1023, 1)
+        masked.GetRasterBand(1).CreateMaskBand(0)
+        masked.GetRasterBand(1).GetMaskBand().Fill(0)
+        out = raster()
+        self.assertEqual(rewrite_quality_band(out, [empty, winner, loser, masked], -9999, -9999), 2)
+        self.assertEqual(out.GetMetadataItem('SWOTFLOW_VALID_SOURCE_COUNT'), '2')
+        self.assertEqual(out.GetRasterBand(1).ReadAsArray()[1,1023], 20)
+        self.assertEqual(rewrite_quality_band(out, [empty], -9999, -9999), 0)
+        self.assertEqual(out.GetMetadataItem('SWOTFLOW_VALID_SOURCE_COUNT'), '0')
+
     def test_north_south_paired_pixels_interruption_resume_and_cleanup(self):
         from swotflow_lite import project as model, grouped_runner as grouped, grouping as g
         from swotflow.processing import automation as engine
@@ -43,7 +90,8 @@ class GroupedRasterTests(unittest.TestCase):
                     scan=history.begin({'tiles':tiles,'start':'2023-09-20','end':'2023-09-20',
                         'acquisition_start_date':'2023-09-20','acquisition_end_date':'2023-09-20'})
                     candidates=[];granules=[]
-                    for index,tile in enumerate(tiles):
+                    # Third granule belongs to a selected tile but contains only fill.
+                    for index,tile in enumerate([*tiles, tiles[1]]):
                         filename=name(tile,scene=f'{index+1:03d}F');path=raw/filename
                         mem=gdal.GetDriverByName('MEM').Create('',8,6,2,gdal.GDT_Float32)
                         crs=osr.SpatialReference();crs.ImportFromEPSG(epsg)
@@ -51,7 +99,7 @@ class GroupedRasterTests(unittest.TestCase):
                         for bandno,var,value in ((1,'wse',100+100*index),(2,'wse_qual',2-index)):
                             band=mem.GetRasterBand(bandno);band.SetMetadataItem('NETCDF_VARNAME',var)
                             fill=-9999 if bandno==1 else 255
-                            band.SetNoDataValue(fill);band.Fill(value)
+                            band.SetNoDataValue(fill);band.Fill(fill if index == 2 else value)
                             band.WriteArray(np.array([[fill]],np.float32),0,0)
                         nc=gdal.GetDriverByName('netCDF').CreateCopy(str(path),mem,options=['FORMAT=NC4'])
                         nc=mem=band=None
@@ -66,7 +114,7 @@ class GroupedRasterTests(unittest.TestCase):
                         granule=normalize_granule(fake);granules.append(granule)
                         self.assertTrue(verified_file(path,granule,logs))
                         candidates.append(product_record(fake,'synthetic-originals'))
-                    history.page(scan,'synthetic',1,{}, {'hits':2},candidates);history.finish(scan,granules,'complete')
+                    history.page(scan,'synthetic',1,{}, {'hits':len(candidates)},candidates);history.finish(scan,granules,'complete')
                     batch={'id':token,'tile':token,'tiles':tiles,'grouping_mode':g.HEMISPHERE,
                         'start':'2023-09-20','end':'2023-09-20','expected':{x['filename']:expected_checksum(x) for x in candidates}}
                     folder=logs/'test_grouped_run';stop=threading.Event()
@@ -89,12 +137,20 @@ class GroupedRasterTests(unittest.TestCase):
                     proofs=[p for p in store.artifacts().values() if p['stage']=='mosaic']
                     self.assertEqual(len(proofs),1)
                     proof=proofs[0];output=Path(proof['path'])
+                    self.assertTrue(output.name.endswith('_n2.tif'))
+                    self.assertEqual(proof['valid_source_count'], 2)
+                    self.assertEqual(len(proof['sources']), 3)
+                    from swotflow.processing.mosaic import read_mosaic_manifest
+                    manifest_row = read_mosaic_manifest(logs/'mosaic_manifest.csv')[output.name]
+                    self.assertEqual((manifest_row['input_count'],manifest_row['valid_source_count']), ('3','2'))
+                    self.assertEqual(len(list(output.parent.glob('*.tif'))), 1)
                     self.assertIn('_'+token+'_',output.name)
                     self.assertEqual(proof['sources'],batch['expected'])
                     check=check_sources(store,output)
                     self.assertTrue(check['passed'],check)
                     self.assertEqual(check['totals']['overlap_cells'],23)
                     raster=gdal.Open(str(output));self.assertEqual(raster.GetGeoTransform()[1],100)
+                    self.assertEqual(raster.GetMetadataItem('SWOTFLOW_VALID_SOURCE_COUNT'), '2')
                     self.assertEqual(raster.GetSpatialRef().GetAuthorityCode(None),str(epsg))
                     self.assertEqual(raster.GetRasterBand(1).ReadAsArray()[2,5],200)
                     self.assertEqual(raster.GetRasterBand(2).ReadAsArray()[2,5],1)

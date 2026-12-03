@@ -11,7 +11,10 @@ from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
 from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest
 from swotflow.consolidation.core import snapshot_asset
-from swotflow.core.metadata import compact_mosaic_asset_stem, ranged_mosaic_asset_stem, validate_ee_asset_path
+from swotflow.core.metadata import (
+    compact_mosaic_asset_stem, ranged_mosaic_asset_stem, split_mosaic_count,
+    validate_ee_asset_path, EE_ASSET_COMPONENT_LIMIT,
+)
 
 PENDING = {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING", "INGESTING"}
 
@@ -37,6 +40,7 @@ class CloudUploader(EarthEngineUIUploader):
         self._terminal_reviewed = set()
         self._initial_reconcile_done = False
         self._journal_asset_ids = set()
+        self._counted_ids = {}
 
     def connect(self):
         if self.transport is None:
@@ -58,6 +62,10 @@ class CloudUploader(EarthEngineUIUploader):
         self.reconcile_unconfirmed_report_rows()
         rows = self.rows()
         self._journal_asset_ids = {row["asset_id"] for row in rows}
+        self._counted_ids.clear()
+        for asset in (self.ee_existing_asset_ids | self.ee_operations_by_asset.keys()
+                      | self.report.rows.keys() | self._journal_asset_ids):
+            self.index_counted_name(asset)
         for row in rows:
             if row["state"] == "VERIFIED":
                 asset = getattr(self, "_verified_inventory", {}).get(row["asset_id"])
@@ -71,15 +79,28 @@ class CloudUploader(EarthEngineUIUploader):
     def rows(self, pending_only=False):
         return self.journal.rows(self.config.destination_parent, PENDING if pending_only else None)
 
+    def index_counted_name(self, asset: str) -> None:
+        """Retain counted aliases so a changed count cannot start a second ingestion."""
+        base, count = split_mosaic_count(asset)
+        if count is not None:
+            self._counted_ids.setdefault(base, set()).add(asset.rsplit("/", 1)[-1])
+
     def build_asset_name(self, stem: str) -> str:
         """Use explicit ranges for new mosaics; keep a recorded destination on Resume."""
         ranged = ranged_mosaic_asset_stem(stem)
         if ranged == stem:
             return super().build_asset_name(stem)
+        base, count = split_mosaic_count(stem)
+        uncounted = self.format_asset_name(ranged_mosaic_asset_stem(base))
         preferred = self.format_asset_name(ranged)
+        if count is not None and len(preferred) > EE_ASSET_COMPONENT_LIMIT:
+            preferred = uncounted
         legacy = self.format_asset_name(compact_mosaic_asset_stem(stem))
+        counted = self._counted_ids.get(f"{self.config.destination_parent}/{uncounted}", set())
+        if count is not None and counted - {preferred}:
+            raise ValueError(f"A different source count is already recorded for {uncounted}. Review replacement before uploading.")
         known = []
-        for name in dict.fromkeys((legacy, preferred)):
+        for name in dict.fromkeys((legacy, uncounted, preferred, *sorted(counted))):
             asset = f"{self.config.destination_parent}/{name}"
             if (asset in self._journal_asset_ids or asset in self.ee_existing_asset_ids
                     or asset in self.ee_operations_by_asset or asset in self.report.rows):
@@ -106,6 +127,7 @@ class CloudUploader(EarthEngineUIUploader):
                                          "rejected_at": utc(), "reason": row.get("error", "")})
         self.journal.put(row)
         self._journal_asset_ids.add(row["asset_id"])
+        self.index_counted_name(row["asset_id"])
         status = {"VERIFIED": "EE_VERIFIED_EXISTS", "FAILED": "ERROR", "BLOCKED": "ERROR",
                   "INGESTING": "RUNNING", "SUBMITTING": "SUBMITTED_PENDING_VERIFICATION"}.get(row["state"], "PLANNED_UPLOAD")
         # Preserve the planned metadata even after authorized local cleanup.
@@ -124,6 +146,12 @@ class CloudUploader(EarthEngineUIUploader):
             raise ValueError("Missing or changed verified mosaic: " + item.local_file.name)
         if proof.get("grid", {}).get("bands") != 2:
             raise ValueError("Cloud upload requires the verified two-band WSE/quality mosaic grid.")
+        measured = proof.get("valid_source_count")
+        counts = (split_mosaic_count(item.local_file.stem)[1], split_mosaic_count(item.asset_name)[1])
+        if any(value is not None and value != measured for value in counts):
+            raise ValueError("Mosaic filename count differs from the verified source count.")
+        if measured is not None and (type(measured) is not int or not 0 <= measured <= len(proof["sources"])):
+            raise ValueError("Invalid nonempty source count in the mosaic proof.")
         if existing:
             if existing["sha256"] != proof["sha256"] or existing["receipt"]["sources"] != proof["sources"]:
                 raise ValueError("An earlier Cloud upload owns this asset ID with different bytes/sources. Explicit replacement is required.")
@@ -156,6 +184,8 @@ class CloudUploader(EarthEngineUIUploader):
             metadata.properties.update(swot_mosaic_grouping='utm_zone_hemisphere',
                 swot_source_utm_tiles=json.dumps(tiles))
         row["manifest"] = build_manifest(self.config, item, metadata, row)
+        if measured is not None:
+            row["manifest"]["properties"].update(swot_source_count=len(proof["sources"]), swot_valid_source_count=measured)
         self.save(row)
         return row
 

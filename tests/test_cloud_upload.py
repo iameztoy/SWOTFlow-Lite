@@ -111,23 +111,27 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertNotIn('missingData',json.dumps(row['manifest']))
 
     def test_cloud_name_and_manifest_keep_uniform_and_mixed_processing_ranges(self):
-        for crid, low, orbit in (('PGD0', 'PGD0-01', '555'), ('MIXD', 'PIC0-02', '556')):
+        for crid, low, orbit, count in (('PGD0', 'PGD0-01', '555', None), ('MIXD', 'PIC0-02', '556', 1),
+                                        ('PGD0', 'PGD0-01', '557', 0)):
             with self.subTest(crid=crid):
                 base = Path(NAME).stem.replace('_555_', f'_{orbit}_')
                 local_stem = base.replace('PGD0_01', crid + '_01') + f'_PV{low}_to_PGD0-01'
-                cloud_name = self.worker.build_asset_name(local_stem)
+                suffix = '' if count is None else f'_n{count}'
+                cloud_name = self.worker.build_asset_name(local_stem + suffix)
                 self.assertLessEqual(len(cloud_name), 100)
-                self.assertTrue(cloud_name.endswith(f'_MIN-{low}_MAX-PGD0-01'))
+                self.assertTrue(cloud_name.endswith(f'_MIN-{low}_MAX-PGD0-01' + suffix))
                 self.assertEqual(expand_mosaic_asset_stem(cloud_name), local_stem)
                 self.assertEqual(product_identity_key(cloud_name), product_identity_key(local_stem))
                 self.assertEqual(cached_swot_filename_fields(cloud_name), cached_swot_filename_fields(local_stem))
-                local_path = self.path.with_name(local_stem + '.tif')
+                local_path = self.path.with_name(local_stem + suffix + '.tif')
                 local_path.write_bytes(self.path.read_bytes())
                 sources = {base.replace('MOSA', '001F') + '.nc': self.proof['sources']['original.nc']}
                 if crid == 'MIXD':
                     second = base.replace('MOSA', '002F').replace('PGD0_01', low.replace('-', '_'))
                     sources[second + '.nc'] = {'algorithm': 'sha256', 'hash': 'second-source'}
                 proof = {**self.proof, 'path': str(local_path.resolve()), 'sources': sources}
+                if count is not None:
+                    proof['valid_source_count'] = count
                 with self.worker.store.connection(True) as db:
                     db.execute('INSERT INTO artifacts(path,stage,utc,payload) VALUES (?,?,?,?)',
                                (proof['path'], 'mosaic', proof['utc'], json.dumps(proof)))
@@ -138,6 +142,11 @@ class CloudWorkflowTests(unittest.TestCase):
                 self.assertEqual(manifest['name'], self.config.destination_parent + '/' + cloud_name)
                 self.assertEqual(manifest['properties']['swot_processing_min'], low.replace('-', '_'))
                 self.assertEqual(manifest['properties']['swot_processing_max'], 'PGD0_01')
+                if count is not None:
+                    self.assertEqual(manifest['properties']['swot_valid_source_count'], count)
+                    self.assertEqual(manifest['properties']['swot_source_count'], len(sources))
+                else:
+                    self.assertNotIn('swot_valid_source_count', manifest['properties'])
                 self.assertEqual(row['receipt']['sources'], sources)
                 self.complete(row)
                 self.assertEqual(self.worker.journal.get(item.asset_id)['state'], 'VERIFIED')
@@ -151,6 +160,21 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertIn('_R_x_x_x_', cloud_name)
         self.assertIn('_PVPGD0-01_to_PGD0-01', cloud_name)
         self.assertEqual(expand_mosaic_asset_stem(cloud_name), other)
+        # A nonstandard name with no room for a count keeps both endpoints.
+        self.assertEqual(self.worker.build_asset_name(other + '_n123'), cloud_name)
+
+    def test_counted_names_reuse_older_range_and_refuse_changed_pending_counts(self):
+        source = Path(NAME).stem + '_PVPGD0-01_to_PGD0-01'
+        old = self.worker.build_asset_name(source)
+        self.worker.ee_existing_asset_ids.add(self.config.destination_parent + '/' + old)
+        self.assertEqual(self.worker.build_asset_name(source + '_n3'), old)
+        self.worker.ee_existing_asset_ids.clear()
+        pending = self.config.destination_parent + '/' + old + '_n3'
+        self.worker.index_counted_name(pending)
+        self.worker._journal_asset_ids.add(pending)
+        self.assertEqual(self.worker.build_asset_name(source + '_n3'), old + '_n3')
+        with self.assertRaisesRegex(ValueError, 'different source count'):
+            self.worker.build_asset_name(source + '_n4')
 
     def test_recorded_legacy_names_are_reused_and_conflicting_aliases_are_blocked(self):
         stem = Path(NAME).stem

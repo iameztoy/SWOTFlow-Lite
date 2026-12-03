@@ -12,6 +12,8 @@ WINDOWS = {
     "Adaptive (existing size limits)": "adaptive",
     "Half-month (1–15 / 16–end)": "half_month",
     "Calendar month": "month",
+    "Calendar half-year (Jan–Jun / Jul–Dec)": "half_year",
+    "Calendar year": "year",
 }
 LABELS = {
     "Tile by tile (default)": EXACT,
