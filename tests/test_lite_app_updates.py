@@ -183,6 +183,20 @@ class ApplicationUpdates(unittest.TestCase):
         (self.root / "swotflow_lite/__init__.py").write_text('__version__ = "0.15.0"\n')
         self.assertIsNone(boot.active_slot(self.root, self.store, boot.read_selection(self.store)["selected"]))
 
+    @unittest.skipUnless(shutil.which("git"), "Git is needed to build release installers")
+    def test_release_builder_preserves_git_blob_bytes_on_a_crlf_checkout(self):
+        from tools.build_update_installer import source_archive
+        repo = self.root / "release packaging"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        canonical = b"line one\nline two\n"
+        sha = subprocess.check_output(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=canonical).decode().strip()
+        (repo / "launcher.cmd").write_bytes(canonical.replace(b"\n", b"\r\n"))
+        row = dict(path="launcher.cmd", size=len(canonical), sha=sha, mode="100644", type="blob")
+        archive = source_archive(repo, "release/", [row])
+        with ZipFile(io.BytesIO(archive)) as bundle:
+            self.assertEqual(bundle.read("release/launcher.cmd"), canonical)
+
     def test_busy_session_never_queries_github_or_requests_stop(self):
         app = LiteApp.__new__(LiteApp)
         app.busy = True
