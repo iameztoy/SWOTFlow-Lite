@@ -51,9 +51,13 @@ class ApplicationUpdates(unittest.TestCase):
         self.root.mkdir()
         self.profile = Path(temp.name) / "profile"
         self.marker = Path(temp.name) / "launched.txt"
-        env = patch.dict(os.environ, {"LOCALAPPDATA": str(self.profile), "LITE_MARKER": str(self.marker)})
-        env.start()
-        self.addCleanup(env.stop)
+        for key, value in (("LOCALAPPDATA", self.profile), ("LITE_MARKER", self.marker)):
+            previous = os.environ.get(key)
+            if previous is None:
+                self.addCleanup(os.environ.pop, key, None)
+            else:
+                self.addCleanup(os.environ.__setitem__, key, previous)
+            os.environ[key] = str(value)
         self.store = boot.update_store(self.root)
         self.first = fixture("0.13.0", "1")
         for path, data in self.first[3].items():
@@ -63,6 +67,7 @@ class ApplicationUpdates(unittest.TestCase):
         shutil.copyfile(MODULES / "swotflow_lite/update_boot.py", self.root / "swotflow_lite/update_boot.py")
         shutil.copyfile(MODULES / "swotflow_lite/__main__.py", self.root / "swotflow_lite/__main__.py")
         (self.root / "swotflow/project").mkdir(parents=True)
+        (self.root / "swotflow/__init__.py").touch()
         shutil.copyfile(MODULES / "swotflow/project/lock.py", self.root / "swotflow/project/lock.py")
         self.project = Path(temp.name) / "work data"
         self.project.mkdir()
@@ -183,17 +188,18 @@ class ApplicationUpdates(unittest.TestCase):
         (self.root / "swotflow_lite/__init__.py").write_text('__version__ = "0.15.0"\n')
         self.assertIsNone(boot.active_slot(self.root, self.store, boot.read_selection(self.store)["selected"]))
 
-    @unittest.skipUnless(shutil.which("git"), "Git is needed to build release installers")
     def test_release_builder_preserves_git_blob_bytes_on_a_crlf_checkout(self):
         from tools.build_update_installer import source_archive
         repo = self.root / "release packaging"
         repo.mkdir()
-        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
         canonical = b"line one\nline two\n"
-        sha = subprocess.check_output(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=canonical).decode().strip()
+        sha = hashlib.sha1(f"blob {len(canonical)}\0".encode() + canonical).hexdigest()
         (repo / "launcher.cmd").write_bytes(canonical.replace(b"\n", b"\r\n"))
         row = dict(path="launcher.cmd", size=len(canonical), sha=sha, mode="100644", type="blob")
-        archive = source_archive(repo, "release/", [row])
+        record = f"{sha} blob {len(canonical)}\n".encode() + canonical + b"\n"
+        with patch("tools.build_update_installer.subprocess.check_output", return_value=record) as git:
+            archive = source_archive(repo, "release/", [row])
+        git.assert_called_once_with(["git", "cat-file", "--batch"], cwd=repo, input=(sha + "\n").encode())
         with ZipFile(io.BytesIO(archive)) as bundle:
             self.assertEqual(bundle.read("release/launcher.cmd"), canonical)
 
@@ -223,7 +229,9 @@ class ApplicationUpdates(unittest.TestCase):
         boot.environment_python(self.root / ".venv").parent.mkdir(parents=True)
         boot.environment_python(self.root / ".venv").touch()
         entry = self.root / "swotflow_lite/__main__.py"
-        entry.write_text(enable.OLD_MAIN)
+        body = enable.OLD_MAIN.split("\n", 1)[1]
+        for path, header in enable.ENTRY_HEADERS.items():
+            (self.root / path).write_text(header + "\n" + body)
         (self.root / "swotflow_lite/update_boot.py").unlink()
         rel, listing, content, _ = fixture("0.14.0", "2")
         buf = io.BytesIO()
@@ -235,6 +243,9 @@ class ApplicationUpdates(unittest.TestCase):
         with ZipFile(buf) as z, patch.object(update, "check_runtime"):
             enable.enable(self.root, z, lambda _: None)
             self.assertEqual(self.start_app(), "0.14.0")
+            for args in (["swotflow_gui.py"], ["-m", "swotflow"]):
+                result = subprocess.check_output([sys.executable, "-B", *args, "--version"], cwd=self.root, text=True)
+                self.assertEqual(result.strip(), "0.14.0")
             enable.enable(self.root, z, lambda _: None)
             entry.write_text("# local edit\n")
             with self.assertRaisesRegex(ValueError, "local edits"):

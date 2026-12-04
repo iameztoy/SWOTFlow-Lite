@@ -1,5 +1,5 @@
 """Launch SWOTFlow from the application checkout."""
-from swotflow_lite.app import main
+from swotflow_lite.update_boot import launch
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(launch())

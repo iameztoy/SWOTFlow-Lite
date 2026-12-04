@@ -15,7 +15,7 @@ from swotflow.verification.pipeline import VerificationStore, file_hash
 
 class PackageEntrypointTests(unittest.TestCase):
     def test_both_launchers_dispatch_to_the_same_app(self):
-        with mock.patch("swotflow_lite.app.main", return_value=0) as launch:
+        with mock.patch("swotflow_lite.update_boot.launch", return_value=0) as launch:
             for entry in (APP_ROOT / "swotflow_gui.py", APP_ROOT / "swotflow/__main__.py", APP_ROOT / "swotflow_lite/__main__.py"):
                 with self.subTest(entry=entry), self.assertRaises(SystemExit) as result:
                     runpy.run_path(str(entry), run_name="__main__")
