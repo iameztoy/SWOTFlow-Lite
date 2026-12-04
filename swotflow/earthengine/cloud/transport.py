@@ -227,11 +227,18 @@ class GoogleTransport:
             raise
 
     def submit(self, request_id, manifest):
-        try:
-            result = self.ee.data.startIngestion(request_id, manifest, allow_overwrite=False)
-            return result.get("name") or result.get("id")
-        except Exception as exc:
-            raise CloudServiceError("EE ingestion request: " + safe_service_message(exc)) from None
+        # Some EE Python clients accept the ID but omit it from the image:import body.
+        # Send the saved ID with the manifest so EE can deduplicate interrupted requests.
+        url = f"https://earthengine.googleapis.com/v1/projects/{quote(self.config.project, safe='')}/image:import"
+        response = self.request("POST", url, action="EE ingestion request",
+                                json={"requestId": request_id, "imageManifest": manifest, "overwrite": False})
+        if response.status_code != 200:
+            try:
+                message = response.json()["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                message = "No service message returned."
+            raise CloudServiceError(f"EE ingestion request: HTTP {response.status_code}. {safe_service_message(message)}")
+        return response.json().get("name")
 
     def operation(self, name):
         return self.ee.data.getOperation(name)

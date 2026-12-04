@@ -375,6 +375,11 @@ class CloudUploader(EarthEngineUIUploader):
             if asset:
                 self.validate_asset(row, asset)
                 self.reconcile(); return
+            if row["state"] == "SUBMITTING" and "submitted_numeric_orbit_ids" not in row:
+                # Older clients could omit requestId on the wire. A missing reply is
+                # insufficient evidence to submit the old request a second time.
+                raise CloudServiceError("Earlier EE request has an unknown outcome. Check the original task and run "
+                                        "Cloud Sync. Its staging copy and local mosaic are retained.")
             # Persist intent and exact request ID BEFORE the remote call. Repeating this ID
             # after a lost response does not create another ingestion operation.
             if row["state"] == "STAGED":

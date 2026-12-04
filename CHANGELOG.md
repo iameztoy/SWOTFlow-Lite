@@ -4,6 +4,7 @@
 
 - Cloud can send cycle and pass IDs as numbers to Earth Engine collections that require FLOAT64. New projects use the existing three-digit text format by default. Both formats keep the original filenames and source history.
 - Resume applies the selected format to new submissions and retries of confirmed failures. An outstanding request keeps its original metadata and request ID. Verified ingestions and staging cleanup use the metadata sent for that request.
+- The Earth Engine import request now explicitly includes its saved deduplication ID. An older submission with a lost response is held for reconciliation.
 - Saving a different destination after Catalogue / plan now explains how to open a separate project before any upload history is mixed.
 
 ## 0.14.1 - 4 December 2026

@@ -259,7 +259,7 @@ class CloudWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metadata"):
             self.worker.validate_asset(row, asset)
 
-    def test_legacy_uncertain_request_keeps_payload_and_id_when_project_switches_type(self):
+    def test_legacy_uncertain_request_waits_for_matching_asset_when_project_switches_type(self):
         row = self.prepare()
         self.transport.lost_response = True
         with self.assertRaisesRegex(RuntimeError, "response lost"):
@@ -268,9 +268,13 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertEqual(pending.pop("submitted_numeric_orbit_ids"), False)
         self.worker.save(pending)  # A v0.14.1 request has no saved encoding flag.
         self.config.cloud = self.worker.cloud = replace(self.worker.cloud, numeric_orbit_ids=True)
-        with mock.patch.object(self.transport, "submit", wraps=self.transport.submit) as submit:
-            self.complete(self.prepare())
-        submit.assert_called_once_with(row["request_id"], row["manifest"])
+        with self.assertRaisesRegex(RuntimeError, "unknown outcome"):
+            self.worker.advance(self.prepare())
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertTrue(self.transport.objects)
+        self.transport.complete_after = 0
+        self.transport.operation(row["request_id"])
+        self.worker.reconcile()
         self.assertEqual(len(self.transport.operations), 1)
         self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "VERIFIED")
         self.assertFalse(self.transport.objects)
@@ -705,10 +709,18 @@ class ResumableHTTPTests(unittest.TestCase):
         self.assertEqual(self.t.upload(self.row,self.path,self.secrets),'8')
         self.assertEqual(self.t.request.call_args_list[1].kwargs['data'],b'')
 
+    def test_import_sends_idempotency_key_numeric_properties_and_no_overwrite_on_wire(self):
+        manifest = {"name":"projects/example/assets/collection/image", "properties":{"swot_cycle_id":483,"swot_pass_id":18}}
+        self.t.config = replace(self.t.config, project="example")
+        self.t.request = mock.Mock(return_value=self.response(200, {"name":"projects/example/operations/op"}))
+        self.assertEqual(self.t.submit("same-request", manifest), "projects/example/operations/op")
+        self.t.request.assert_called_once_with("POST", "https://earthengine.googleapis.com/v1/projects/example/image:import",
+            action="EE ingestion request", json={"requestId":"same-request", "imageManifest":manifest, "overwrite":False})
+
     def test_ingestion_error_keeps_actionable_reason_but_removes_credentials(self):
         from swotflow.earthengine.cloud.transport import CloudServiceError
-        self.t.ee=mock.Mock()
-        self.t.ee.data.startIngestion.side_effect=RuntimeError('Permission denied https://example/?upload_id=secret Authorization: Bearer private')
+        self.t.request=mock.Mock(return_value=self.response(403, {'error': {
+            'message':'Permission denied https://example/?upload_id=secret Authorization: Bearer private'}}))
         with self.assertRaises(CloudServiceError) as ctx:
             self.t.submit('same-request',{})
         self.assertIn('Permission denied',str(ctx.exception))
