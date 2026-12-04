@@ -123,6 +123,33 @@ class LiteAppTests(unittest.TestCase):
             self.assertEqual(transport.return_value.method_calls, [
                 mock.call.bucket_info(), mock.call.asset(self.project.config["destination_parent"]), mock.call.http.close()])
 
+    def test_planned_project_saves_orbit_types_but_protects_recorded_destination(self):
+        from swotflow_lite.planner import science_identity
+        from swotflow_lite.runner import cloud_config_path
+        from swotflow.earthengine.cloud.config import CloudConfig
+        import yaml
+        self.app.vars["destination"].set("projects/example/assets/original")
+        self.assertTrue(self.app.save())
+        before = science_identity(self.project.config)
+        path = self.project.root / "00_logs" / "lite_plan.json"
+        model.write_json(path, {"science": before, "batches": []})
+        saved = path.read_bytes()
+        self.assertFalse(self.app.numeric_orbit_ids.get())
+        self.app.numeric_orbit_ids.set(True)
+        self.assertTrue(self.app.save())
+        reopened = model.open_project(self.project.root)
+        self.app.apply(reopened)
+        self.assertTrue(self.app.numeric_orbit_ids.get())
+        settings = yaml.safe_load(cloud_config_path(reopened).read_text(encoding="utf-8"))
+        self.assertTrue(CloudConfig.from_dict(settings["cloud_upload"]).numeric_orbit_ids)
+        self.assertEqual(science_identity(reopened.config), before)
+        self.app.vars["destination"].set("projects/example/assets/new")
+        with mock.patch("swotflow_lite.app.messagebox.showerror") as warning:
+            self.assertFalse(self.app.save())
+        self.assertIn("separate Lite project", warning.call_args.args[1])
+        self.assertEqual(model.open_project(self.project.root).config["destination_parent"], "projects/example/assets/original")
+        self.assertEqual(path.read_bytes(), saved)
+
     def test_compression_is_shared_and_does_not_change_plan_science_or_history(self):
         from swotflow_lite.planner import science_identity
         from swotflow.processing.encoding import COMPRESSION_LABEL_BY_VALUE

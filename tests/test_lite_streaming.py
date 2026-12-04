@@ -105,6 +105,45 @@ class StreamingTests(unittest.TestCase):
         self.assertEqual(self.worker.run(), 0)
         self.assertEqual(len(self.transport.requests), 2)
 
+    def test_resume_released_schema_failure_and_pending_legacy_task_with_shared_statistics(self):
+        from swotflow.earthengine.cloud.journal import cloud_metrics
+        from swotflow.earthengine.cloud.recovery import release_staging
+        items = self.worker.plan_stream_files(dict(self.files))
+        old = [self.worker.prepare(item) for item in items]
+        self.transport.complete_after = 100
+        for row in old:
+            self.worker.advance(row)
+            row.pop("submitted_numeric_orbit_ids")
+            self.worker.save(row)
+        failed, active = old
+        self.transport.operations[failed["operation"]]["failure"] = True
+        self.worker.reconcile()
+        saved = self.worker.journal.get(failed["asset_id"])
+        self.assertEqual(saved["state"], "FAILED")
+        self.assertTrue(release_staging(self.worker, saved))
+        self.config.cloud = self.worker.cloud = replace(self.worker.cloud, numeric_orbit_ids=True)
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.transport.complete_after = 1
+        self.stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 0)
+        done = self.worker.journal.get(failed["asset_id"])
+        self.assertEqual(done["state"], "VERIFIED")
+        self.assertEqual(done["receipt"], failed["receipt"])
+        self.assertEqual(done["sha256"], failed["sha256"])
+        self.assertNotEqual(done["request_id"], failed["request_id"])
+        meta = self.transport.assets[failed["asset_id"]]["properties"]
+        self.assertEqual(meta, {**failed["manifest"]["properties"], "swot_cycle_id":3,
+                                "swot_pass_id":int(failed["manifest"]["properties"]["swot_pass_id"])})
+        self.assertEqual(self.transport.assets[active["asset_id"]]["properties"], active["manifest"]["properties"])
+        metrics = cloud_metrics(self.worker.journal.path.parent / "upload_report.csv")
+        self.assertEqual(metrics["Cloud EE ingestions verified"], "2")
+        self.assertFalse(self.transport.objects)
+        self.worker.ready_stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.ready_stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(self.transport.requests), 3)
+        self.assertEqual(len(self.transport.assets), 2)
+
     def test_rejects_partial_or_changed_group_before_transfer(self):
         path, _ = self.files[0]
         proof = self.worker.store.artifact(path)

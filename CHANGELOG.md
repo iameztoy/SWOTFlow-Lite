@@ -1,5 +1,11 @@
 # Release history
 
+## 0.14.2 - 4 December 2026
+
+- Cloud can send cycle and pass IDs as numbers to Earth Engine collections that require FLOAT64. New projects use the existing three-digit text format by default. Both formats keep the original filenames and source history.
+- Resume applies the selected format to new submissions and retries of confirmed failures. An outstanding request keeps its original metadata and request ID. Verified ingestions and staging cleanup use the metadata sent for that request.
+- Saving a different destination after Catalogue / plan now explains how to open a separate project before any upload history is mixed.
+
 ## 0.14.1 - 4 December 2026
 
 - Resume and Statistics recheck a batch previously marked complete against its saved Earth Engine evidence. A missing or changed image is flagged for review. A recorded ingestion covering the outstanding inputs is shown as pending.

@@ -6,7 +6,7 @@ import uuid
 from swotflow.earthengine.uploader import EarthEngineUIUploader, UploadItem, now_iso
 from swotflow.earthengine.cloud.config import CloudConfig
 from swotflow.earthengine.cloud.journal import CloudJournal, utc
-from swotflow.earthengine.cloud.manifest import build_manifest, timestamp
+from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest, submitted_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
 from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest, utc_now
@@ -229,12 +229,14 @@ class CloudUploader(EarthEngineUIUploader):
 
     def validate_asset(self, row, asset):
         self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"])
-        expected = row["manifest"]
+        expected = submitted_manifest(row)
         if asset.get("id", asset.get("name")) != row["asset_id"]:
             raise ValueError("EE returned a different asset identity.")
         if asset.get("type") != "IMAGE" or [b.get("id") for b in asset.get("bands", [])] != ["b1", "b2"]:
             raise ValueError("EE asset is not the expected two-band image.")
-        if any(asset.get("properties", {}).get(k) != v for k, v in expected["properties"].items()):
+        actual = asset.get("properties", {})
+        if (any(actual.get(k) != v for k, v in expected["properties"].items()) or
+                any(isinstance(actual.get(k), bool) for k in ORBIT_PROPERTIES if k in expected["properties"])):
             raise ValueError("EE asset metadata/revision differs from this submitted mosaic.")
         for field in ("startTime", "endTime"):
             if field in expected and (not asset.get(field) or timestamp(asset[field]) != timestamp(expected[field])):
@@ -375,10 +377,13 @@ class CloudUploader(EarthEngineUIUploader):
                 self.reconcile(); return
             # Persist intent and exact request ID BEFORE the remote call. Repeating this ID
             # after a lost response does not create another ingestion operation.
+            if row["state"] == "STAGED":
+                row["submitted_numeric_orbit_ids"] = self.cloud.numeric_orbit_ids
+            manifest = submitted_manifest(row)
             row.update(state="SUBMITTING", submitted_at=row.get("submitted_at") or utc())
             self.save(row)
             self.store.record_ingestion({**row["receipt"], "phase": "attempted", "request_id": row["request_id"]})
-            name = self.transport.submit(row["request_id"], row["manifest"])
+            name = self.transport.submit(row["request_id"], manifest)
             if not name:
                 raise RuntimeError("No EE operation identifier returned; saved request ID retained for reconciliation.")
             row.update(state="INGESTING", operation=name, error=""); self.save(row)

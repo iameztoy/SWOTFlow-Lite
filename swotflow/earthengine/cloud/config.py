@@ -25,6 +25,7 @@ class CloudConfig:
     chunk_mib: int = 16
     concurrent_uploads: int = 1
     auth_mode: str = "browser"
+    numeric_orbit_ids: bool = False
 
     @classmethod
     def from_dict(cls, data):
@@ -37,9 +38,11 @@ class CloudConfig:
                    str(values.get("prefix", "swotflow-staging")).strip().strip("/"),
                    float(values.get("staging_limit_gib", 50)), bool(values.get("delete_after_verification", True)),
                    int(values.get("chunk_mib", 16)), int(values.get("concurrent_uploads", 1)),
-                   str(mode))
+                   str(mode), values.get("numeric_orbit_ids", False))
 
     def validate(self):
+        if type(self.numeric_orbit_ids) is not bool:
+            raise ValueError("Numeric Earth Engine cycle and pass IDs must be enabled or disabled.")
         if self.auth_mode != "browser":
             raise ValueError("Choose Sign in with Google in Cloud.")
         project_error = project_id_error(self.project, self.bucket)

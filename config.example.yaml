@@ -304,7 +304,7 @@ metadata:
   add_end_time: true
 
   # Map Earth Engine property names to parsed filename fields.
-  # Values are stored as strings so leading zeros are preserved.
+  # Text retains leading zeros. Cloud can encode cycle and pass as numbers if the collection requires it.
   extra_properties:
     swot_descriptor: descriptor
     swot_grid_resolution: grid_resolution
@@ -393,6 +393,7 @@ cleanup:
 # Optional Cloud Upload. Create your private Standard bucket and configure ADC
 # first; see docs/cloud-upload-setup.md. No bucket/resource is created by the app.
 cloud_upload:
+  numeric_orbit_ids: false
   project: ""
   bucket: ""
   prefix: "swotflow-staging"

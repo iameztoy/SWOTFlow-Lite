@@ -288,9 +288,14 @@ class LiteApp:
             self.vars[key].trace_add("write", self.update_cloud_hint)
         self.update_cloud_hint()
         self.entry("Cloud", 4, "destination", "EE ImageCollection ID")
-        ttk.Label(f, text="Use an empty collection for a new project. To extend a collection, reopen its "
+        destination_options = ttk.Frame(f)
+        destination_options.grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
+        self.numeric_orbit_ids = tk.BooleanVar(value=False)
+        ttk.Checkbutton(destination_options, text="Use numeric cycle and pass IDs (Earth Engine FLOAT64 collections)",
+                        variable=self.numeric_orbit_ids).pack(anchor="w")
+        ttk.Label(destination_options, text="Use an empty collection for a new project. To extend a collection, reopen its "
                   "original Lite project so Resume and cleanup can use its source history.",
-                  wraplength=750).grid(row=5, column=0, columnspan=2, sticky="w", pady=5)
+                  wraplength=750).pack(anchor="w")
         for row,key,label,value in ((0,"transfers","Concurrent Cloud transfers (1–16)","2"),(1,"ingestions","Maximum active EE ingestions","2"),
             (2,"staging_gib","Automatic staging cap (GiB)","3"),(3,"prefix","App-owned staging prefix","swotflow-lite")):
             self.entry("Cloud",row+6,key,label,value)
@@ -404,6 +409,7 @@ class LiteApp:
         self.vars["manual_plan"].set(""); self.mode.set(l["mode"])
         self.intermediate.set(l["cleanup_intermediates"]);self.mosaic_cleanup.set(l["cleanup_mosaics"])
         self.cloud_cleanup.set(cloud.get("delete_after_verification",True))
+        self.numeric_orbit_ids.set(cloud.get("numeric_orbit_ids", False))
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
@@ -425,7 +431,16 @@ class LiteApp:
             c["download"].update(utm_tiles=normalize_utm_tiles(v["tiles"]),start_date=v["start"],end_date=v["end"],threads=int(v["download_threads"]),batch_size=int(v["download_batch"]))
             c["extract"]["workers"]=int(v["extract_workers"]);c["mosaic"]["workers"]=int(v["mosaic_workers"])
             c["gdal"]["python"]=v["gdal"];c["destination_parent"]=v["destination"]
+            if c["destination_parent"] != self.project.config.get("destination_parent"):
+                plan_path = self.project.root / "00_logs" / "lite_plan.json"
+                if plan_path.is_file():
+                    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                    if plan.get("science") != planner.science_identity(c):
+                        raise ValueError("This project already has a catalogue plan for another Earth Engine collection. "
+                                         "Keep its original destination to Resume, or create a separate Lite project "
+                                         "and choose the new collection before Catalogue / plan.")
             c["cloud_upload"]["auth_mode"] = "browser"
+            c["cloud_upload"]["numeric_orbit_ids"] = self.numeric_orbit_ids.get()
             c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])

@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.14.1 - Google Cloud Upload setup
+# SWOTFlow Lite v0.14.2 - Google Cloud Upload setup
 
 This guide is for the first-time setup of the optional Cloud Upload route. You prepare mosaics locally as before. SWOTFlow stages each TIFF in your private Cloud Storage bucket, starts an ordinary Earth Engine image ingestion, verifies the resulting asset and its metadata, then optionally removes the staging copy. It does not create a cloud-backed external image or change the mosaic projection.
 
@@ -67,6 +67,8 @@ Open your Lite project and select **Cloud → Sign in with Google**. Choose the 
 ## 8. Prepare a small EE destination and configure SWOTFlow
 
 For the first live pilot, create an empty **ImageCollection** in the EE Assets panel, for example `SWOTFlow_cloud_pilot`. Copy its complete asset ID. Use a separate small pilot project with a few verified mosaics; keep your production destination unchanged.
+
+Choose the collection before **Catalogue / plan**. For a newly created collection, leave **Use numeric cycle and pass IDs** off to keep three-digit text values such as `018`. If Earth Engine reports that the destination expects FLOAT64 for these properties, enable that option in **Cloud**, save settings in **Project**, and use **Start / Resume**. A confirmed failed task can reuse its verified local mosaic. To switch to a different collection after planning, create a separate Lite project in a new data folder.
 
 In Lite:
 

@@ -204,6 +204,7 @@ class CloudWorkflowTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
         self.config=browser_regressions.UploaderDialogRegressionTests().uploader_config(self.root, completion_mode='submit_and_continue')
+        self.config.metadata.extra_properties.update(swot_cycle_id="cycle_id", swot_pass_id="pass_id")
         self.config.verified_workflow=True; self.config.execution.dry_run=False
         self.config.upload.backend='gcs'; self.config.upload.retry_wait_seconds=0
         self.config.upload.max_active_ingestions=2
@@ -239,6 +240,40 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertEqual([b['id'] for b in row['manifest']['bands']],['b1','b2'])
         self.assertNotIn('crs',json.dumps(row['manifest']))
         self.assertNotIn('missingData',json.dumps(row['manifest']))
+
+    def test_numeric_manifest_changes_only_cycle_and_pass_and_accepts_ee_numbers(self):
+        from swotflow.earthengine.cloud.manifest import orbit_id_manifest
+        self.config.cloud = self.worker.cloud = replace(self.worker.cloud, numeric_orbit_ids=True)
+        row = self.prepare()
+        numeric = row["manifest"]
+        text = orbit_id_manifest(numeric, False)
+        expected = dict(text["properties"], swot_cycle_id=3, swot_pass_id=555)
+        self.assertEqual(numeric, {**text, "properties": expected})
+        self.assertEqual(text["properties"]["swot_cycle_id"], "003")
+        self.assertIs(type(numeric["properties"]["swot_cycle_id"]), int)
+        self.complete(row)
+        asset = copy.deepcopy(self.transport.assets[row["asset_id"]])
+        asset["properties"].update(swot_cycle_id=3.0, swot_pass_id=555.0)
+        self.worker.validate_asset(row, asset)
+        asset["properties"]["swot_cycle_id"] = "003"
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            self.worker.validate_asset(row, asset)
+
+    def test_legacy_uncertain_request_keeps_payload_and_id_when_project_switches_type(self):
+        row = self.prepare()
+        self.transport.lost_response = True
+        with self.assertRaisesRegex(RuntimeError, "response lost"):
+            self.worker.advance(row)
+        pending = self.worker.journal.get(row["asset_id"])
+        self.assertEqual(pending.pop("submitted_numeric_orbit_ids"), False)
+        self.worker.save(pending)  # A v0.14.1 request has no saved encoding flag.
+        self.config.cloud = self.worker.cloud = replace(self.worker.cloud, numeric_orbit_ids=True)
+        with mock.patch.object(self.transport, "submit", wraps=self.transport.submit) as submit:
+            self.complete(self.prepare())
+        submit.assert_called_once_with(row["request_id"], row["manifest"])
+        self.assertEqual(len(self.transport.operations), 1)
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "VERIFIED")
+        self.assertFalse(self.transport.objects)
 
     def test_lite_blocks_partial_local_and_saved_staging_before_remote_writes(self):
         from tests.test_lite_review import name

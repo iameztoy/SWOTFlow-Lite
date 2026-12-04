@@ -195,10 +195,17 @@ class ManualImportTests(unittest.TestCase):
         first = self.transport.requests[0]
         self.transport.operations[first]['failure'] = True
         self.assertEqual(self.run_import(False)['failed_or_blocked'], 1)
+        self.config.cloud = self.worker.cloud = replace(self.worker.cloud, numeric_orbit_ids=True)
         result = self.run_import()
         self.assertTrue(result['complete'])
         self.assertEqual(self.adapter.copies, 1)
         self.assertEqual(len(set(self.transport.requests)), 2)
+        last = self.transport.requests[-1]
+        self.assertEqual(self.transport.operations[first]['manifest']['properties']['swot_pass_id'], '555')
+        self.assertEqual(self.transport.operations[last]['manifest']['properties']['swot_pass_id'], 555)
+        self.assertEqual(self.transport.operations[last]['manifest']['properties']['swot_cycle_id'], 3)
+        self.assertTrue(self.run_import()['cleanup_complete'])
+        self.assertEqual(len(self.transport.requests), 2)
 
     def test_edited_plan_cannot_adopt_an_unrelated_source(self):
         plan = deepcopy(self.plan)
