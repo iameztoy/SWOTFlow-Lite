@@ -1,4 +1,10 @@
-# SWOTFlow Lite v0.11.1 — setup and workflow
+# SWOTFlow Lite v0.12.0 — setup and workflow
+
+### Recover staging after an interrupted automatic run
+
+In Cloud, keep **Remove verified Cloud staging copies** and **On interruption, release safely recoverable automatic uploads for local retry** selected. If processing ends with an error, Lite checks outstanding transfers and follows known EE operations up to the configured monitoring deadline. **Stop after current stage** ends the wait. Lite retains staging for ambiguous submissions and for files without a verified local copy.
+
+Statistics → Cloud records the affected asset, release time and state. **LOCAL_RETRY** means the bucket copy is absent and the verified local mosaic is waiting for transfer. On **Start / Resume**, Lite checks EE again and applies the staging cap to any new transfer. After a power loss, open the same project and resume when connected. This safeguard works on the computer running Lite.
 
 ## First installation
 

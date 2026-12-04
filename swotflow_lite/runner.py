@@ -202,7 +202,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     if meter:
         meter.display("Checking saved work and EE receipts" if automatic else "Checking saved work")
     # A project-wide Lite lock prevents a second controller changing batch state.
-    with lite_lock(project.root):
+    from swotflow_lite.staging_recovery import on_run_exit
+    with lite_lock(project.root), on_run_exit(project, automatic, plan, stop, progress):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
             return run_pipeline(project, plan, stop, progress, meter)

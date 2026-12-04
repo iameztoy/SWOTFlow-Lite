@@ -288,7 +288,12 @@ class LiteApp:
             (2,"staging_gib","Automatic staging cap (GiB)","3"),(3,"prefix","App-owned staging prefix","swotflow-lite")):
             self.entry("Cloud",row+6,key,label,value)
         self.cloud_cleanup=tk.BooleanVar(value=True)
-        ttk.Checkbutton(f,text="Remove verified Cloud staging copies",variable=self.cloud_cleanup).grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
+        cleanup_options = ttk.Frame(f)
+        cleanup_options.grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
+        ttk.Checkbutton(cleanup_options,text="Remove verified Cloud staging copies",variable=self.cloud_cleanup).pack(anchor="w")
+        self.recover_staging = tk.BooleanVar(value=True)
+        ttk.Checkbutton(cleanup_options, text="On interruption, release safely recoverable automatic uploads for local retry",
+                        variable=self.recover_staging).pack(anchor="w")
         self.entry("Cloud",11,"manual_plan","Manual batch plan JSON")
         actions=ttk.Frame(f); actions.grid(row=12,column=0,columnspan=2,sticky="w",pady=10)
         self.button(actions,"Prepare manual batch",self.prepare_manual)
@@ -392,6 +397,7 @@ class LiteApp:
         self.vars["manual_plan"].set(""); self.mode.set(l["mode"])
         self.intermediate.set(l["cleanup_intermediates"]);self.mosaic_cleanup.set(l["cleanup_mosaics"])
         self.cloud_cleanup.set(cloud.get("delete_after_verification",True))
+        self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
@@ -418,6 +424,7 @@ class LiteApp:
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
+            c["lite"]["recover_staging"] = self.recover_staging.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
             from swotflow_lite.overlap import completion_mode, enabled
             c["upload"]["completion_mode"] = completion_mode(c)

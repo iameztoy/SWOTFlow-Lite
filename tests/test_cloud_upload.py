@@ -70,6 +70,136 @@ class FakeTransport:
 
 
 class CloudWorkflowTests(unittest.TestCase):
+    def stage_without_submitting(self):
+        row = self.prepare()
+        self.worker.prepare_transfer(row)
+        generation = self.transport.upload(row, self.path, self.worker.secrets)
+        row.update(generation=generation, state="STAGED")
+        self.worker.save(row)
+        return row
+
+    def test_interruption_releases_staging_and_resume_restages_same_mosaic_under_cap(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        row = self.stage_without_submitting()
+        self.assertTrue(release_staging(self.worker, row))
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "LOCAL_RETRY")
+        self.assertEqual(self.worker.journal.live_bytes(row["bucket"]), 0)
+        self.assertTrue(self.path.exists())
+        self.assertFalse(self.transport.objects)
+        self.assertFalse(self.transport.requests)
+        self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=1e-12)
+        self.assertEqual(self.prepare()["state"], "LOCAL_RETRY")
+        self.worker.cloud = self.config.cloud
+        replay = self.prepare()
+        self.assertEqual(replay["manifest"], row["manifest"])
+        self.assertEqual(replay["receipt"], row["receipt"])
+        self.assertEqual(self.worker.journal.live_bytes(row["bucket"]), row["size"])
+        self.complete(replay)
+        done = self.worker.journal.get(row["asset_id"])
+        self.assertEqual(done["state"], "VERIFIED")
+        self.assertTrue(done["last_release_at"])
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertFalse(self.transport.objects)
+
+    def test_interrupted_delete_reconciles_absence_without_reupload_or_resubmission(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        row = self.stage_without_submitting()
+        def lost_reply(r):
+            self.transport.objects.pop(r["object"])
+            raise RuntimeError("delete response lost")
+        with mock.patch.object(self.transport, "delete", side_effect=lost_reply):
+            with self.assertRaises(RuntimeError):
+                release_staging(self.worker, row)
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "RELEASING_STAGING")
+        self.worker.reconcile()
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "LOCAL_RETRY")
+        self.assertFalse(self.transport.requests)
+
+    def test_release_protects_manual_uncertain_active_wrong_generation_and_missing_local(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        row = self.stage_without_submitting()
+        for overrides in ({"manual_import":{"source":"manual"}}, {"state":"SUBMITTING"},
+                          {"state":"INGESTING"}, {"state":"BLOCKED"}, {"owner":"another-project"},
+                          {"object":"another-prefix/file.tif"}, {"submitted_at":"saved"}):
+            with self.subTest(overrides=overrides):
+                self.assertFalse(release_staging(self.worker, {**row, **overrides}))
+        self.worker._transfers_in_flight = {row["asset_id"]}
+        self.assertFalse(release_staging(self.worker, row))
+        self.worker._transfers_in_flight.clear()
+        with self.assertRaisesRegex(ValueError, "generation"):
+            release_staging(self.worker, {**row, "generation":"replacement"})
+        self.path.write_bytes(b"changed")
+        self.assertFalse(release_staging(self.worker, row))
+        self.assertTrue(self.transport.objects)
+
+    def test_failed_operation_requires_terminal_error_before_staging_release(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        row = self.prepare()
+        self.worker.advance(row)
+        self.transport.complete_after = 100
+        row.update(state="FAILED")
+        self.assertFalse(release_staging(self.worker, row))
+        self.transport.operations[row["operation"]]["failure"] = True
+        self.assertTrue(release_staging(self.worker, row))
+        self.assertNotEqual(self.prepare()["request_id"], row["request_id"])
+        self.assertEqual(len(self.transport.requests), 1)
+
+    def test_missing_staged_copy_is_queued_only_if_it_was_never_submitted(self):
+        row = self.stage_without_submitting()
+        self.transport.objects.clear()
+        self.worker.advance(row)
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "LOCAL_RETRY")
+        row.update(state="SUBMITTING", submitted_at="saved")
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
+            self.worker.advance(row)
+        self.assertFalse(self.transport.requests)
+
+    def test_interrupted_run_protects_active_ingestion_and_cleans_when_confirmed(self):
+        from swotflow_lite.staging_recovery import settle
+        project = SimpleNamespace(root=self.root)
+        self.worker.journal = CloudJournal(project.root/"00_logs/cloud_uploads.sqlite3")
+        self.worker.owner = self.worker.journal.owner
+        row = self.prepare()
+        self.worker.advance(row)
+        self.transport.complete_after = 3
+        stop = mock.Mock()
+        with mock.patch("swotflow_lite.runner.make_cloud_worker", return_value=self.worker):
+            stop.wait.return_value = True
+            settle(project, stop, lambda _: None)
+            self.assertTrue(self.transport.objects)
+            self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "INGESTING")
+            stop.wait.return_value = False
+            settle(project, stop, lambda _: None)
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "VERIFIED")
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertFalse(self.transport.objects)
+
+    def test_inventory_exception_runs_guard_then_normal_planner_reuses_released_mosaic(self):
+        import threading
+        from swotflow_lite.staging_recovery import on_run_exit
+        project = SimpleNamespace(root=self.worker.journal.path.parent.parent,
+                                  config={"lite": {}, "cloud_upload": {"delete_after_verification": True}})
+        # Standard application journals are under the data project's 00_logs directory.
+        self.worker.journal = CloudJournal(project.root/"00_logs/cloud_uploads.sqlite3")
+        self.worker.owner = self.worker.journal.owner
+        self.item, = self.worker.build_upload_plan()
+        row = self.stage_without_submitting()
+        with mock.patch("swotflow_lite.runner.make_cloud_worker", return_value=self.worker):
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                with on_run_exit(project, True, {"batches":[]}, threading.Event(), lambda _: None):
+                    raise ValueError("inventory: repeated page token")
+        metrics = cloud_metrics(self.worker.journal.path.parent/"upload_report.csv")
+        self.assertEqual(metrics["Cloud released to local retry (awaiting ingestion)"], "1")
+        self.assertEqual(metrics["Cloud EE ingestions verified"], "0")
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "LOCAL_RETRY")
+        self.transport.complete_after = 1
+        self.config.upload.completion_mode = "wait_for_ee"
+        with mock.patch("swotflow.earthengine.cloud.worker.time.sleep"):
+            self.assertEqual(self.worker._run(), 0)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertEqual(self.worker.journal.get(row["asset_id"])["state"], "VERIFIED")
+        self.assertFalse(self.transport.objects)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)

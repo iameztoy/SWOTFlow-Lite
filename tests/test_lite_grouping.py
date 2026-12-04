@@ -125,7 +125,8 @@ class GroupingTests(unittest.TestCase):
             return SimpleNamespace(history_scan_id='-'.join(config.utm_tiles),selected_granules=granules,granules=granules)
         def snapshot(scan):
             names=[name(t) for t in scan.split('-') if t!='UTM36Q']
-            return {'status':'complete','candidates':[{'filename':n} for n in names]}
+            return {'status':'complete','candidates':[{'filename':n} for n in names],
+                    'selections':[{'filename':n,'selected':1} for n in names]}
         with mock.patch.object(planner,'build_download_preview',side_effect=preview) as searches, \
              mock.patch.object(planner.CatalogHistory,'snapshot',side_effect=snapshot), \
              mock.patch.object(planner,'expected_checksum',return_value=self.checksum):

@@ -174,6 +174,7 @@ def cloud_table(rows: list[dict]) -> list[dict]:
             "bucket":row.get("bucket", ""), "object":row.get("object", ""), "bytes":row.get("size", 0),
             "operation":row.get("operation", ""), "updated_at":row.get("updated_at", ""),
             "cloud_deleted_at":row.get("deleted_at", ""), "manual_deleted_at":manual.get("deleted_at", ""),
+            "last_release_at":row.get("last_release_at", ""), "released_generation":row.get("released_generation", ""),
             "manual_generation":manual.get("generation", ""), "generation":row.get("generation", ""),
             "error":row.get("error", ""), "cleanup_error":row.get("cleanup_error", manual.get("cleanup_error", "")),
             "source_count":len(row.get("receipt", {}).get("sources", {})),

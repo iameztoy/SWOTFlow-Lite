@@ -53,7 +53,7 @@ LEADING_COLUMNS = {
     "download_manifest":("file_name","utm_tile","last_status","downloaded","last_downloaded","raw_exists"),
     "extract_manifest":("input_nc","output_tif","status","updated_at"),
     "mosaic_manifest":("output_file","status","input_count","valid_source_count","processing_min","processing_max"),
-    "cloud":("asset_id","state","route","source_count","valid_source_count","cloud_deleted_at","manual_deleted_at","error"),
+    "cloud":("asset_id","state","route","source_count","valid_source_count","cloud_deleted_at","last_release_at","manual_deleted_at","error"),
     "nasa_searches":("start","end","tiles","status","candidates","finished","id"),
     "nasa_candidates":("filename","tile","crid","counter","selected","preferred","reason","collection"),
     "nasa_events":("filename","utc","action","status","local_path"),

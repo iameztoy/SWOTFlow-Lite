@@ -165,7 +165,16 @@ class CloudUploader(EarthEngineUIUploader):
                 raise ValueError("An earlier Cloud upload owns this asset ID with different bytes/sources. Explicit replacement is required.")
             if existing["bucket"] != self.cloud.bucket or not existing["object"].startswith(self.cloud.prefix + "/"):
                 raise ValueError("Pending Cloud history uses another bucket/prefix. Restore those settings and reconcile it first.")
-            if existing["state"] == "FAILED":
+            if existing["state"] == "LOCAL_RETRY":
+                # The earlier generation was released. Re-admit it under today's cap.
+                if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
+                    return existing
+                existing.update(state="PREPARED", request_id=uuid.uuid4().hex, secret_id=uuid.uuid4().hex,
+                                operation="", error="", submitted_at="", local_file=str(item.local_file))
+                for key in ("generation", "deleted_at", "staged_at"):
+                    existing.pop(key, None)
+                self.save(existing)
+            elif existing["state"] == "FAILED":
                 # Only a definitive terminal operation failure permits a fresh request ID.
                 existing.update(state="STAGED", request_id=uuid.uuid4().hex, operation="", error="", submitted_at="")
                 self.save(existing)
@@ -212,10 +221,11 @@ class CloudUploader(EarthEngineUIUploader):
         if previous.get("passed") is False and previous.get("asset_fingerprint") == digest(snapshot_asset(asset)):
             raise ValueError("An independent pixel check failed for this EE revision; retain it for review.")
 
-    def reconcile(self):
+    def reconcile(self, *, selected_rows=None):
         """Read current assets/operations, including rows whose local TIFF was cleaned."""
         self.connect()
-        for row in self.rows(pending_only=self._initial_reconcile_done):
+        rows = self.rows(pending_only=self._initial_reconcile_done) if selected_rows is None else selected_rows
+        for row in rows:
             if row["asset_id"] in getattr(self, "_transfers_in_flight", set()):
                 continue  # Only the owning scheduler may settle an active local transfer.
             if row["state"] == "BLOCKED":
@@ -225,6 +235,10 @@ class CloudUploader(EarthEngineUIUploader):
             if row["state"] in {"VERIFIED", "FAILED"} and row["asset_id"] in self._terminal_reviewed:
                 continue
             try:
+                if row["state"] == "RELEASING_STAGING":
+                    from swotflow.earthengine.cloud.recovery import release_staging
+                    if release_staging(self, row):
+                        continue
                 asset = self.transport.asset(row["asset_id"])
                 if asset:
                     self.validate_asset(row, asset)
@@ -246,7 +260,8 @@ class CloudUploader(EarthEngineUIUploader):
             except Exception as exc:
                 # Read failure is not proof of missing data or of task failure.
                 self.logger.warning("Cloud reconciliation deferred for %s (%s).", row["asset_id"], type(exc).__name__)
-        self._initial_reconcile_done = True
+        if selected_rows is None:
+            self._initial_reconcile_done = True
 
     def cleanup(self, row):
         if not self.cloud.delete_after_verification or row.get("deleted_at") or row["state"] != "VERIFIED":
@@ -306,6 +321,12 @@ class CloudUploader(EarthEngineUIUploader):
         if row["state"] in {"STAGED", "SUBMITTING"}:
             obj = self.transport.object(row)
             if obj is None:
+                from swotflow.earthengine.cloud.recovery import release_staging
+                if row["state"] == "STAGED" and release_staging(self, row, absent_only=True):
+                    self.logger.warning("Staged copy missing. Verified local TIFF queued for Resume: %s", row["asset_id"])
+                    return
+                if row["state"] == "SUBMITTING":
+                    raise RuntimeError("Submission outcome uncertain; retain the saved request and staging history.")
                 raise ValueError("Staged object is absent; retain local mosaic and review bucket lifecycle rules.")
             self.transport.check_object(row, obj)
             asset = self.transport.asset(row["asset_id"])
@@ -381,7 +402,7 @@ class CloudUploader(EarthEngineUIUploader):
                 item = remaining[0]
                 old = self.journal.get(item.asset_id)
                 size = item.local_file.stat().st_size
-                if old or self.journal.live_bytes(self.cloud.bucket) + size <= self.cloud.staging_limit_gib * 2**30:
+                if (old and old["state"] != "LOCAL_RETRY") or self.journal.live_bytes(self.cloud.bucket) + size <= self.cloud.staging_limit_gib * 2**30:
                     remaining.pop(0)
                     row = self.prepare(item)
                     if row["state"] in {"VERIFIED", "BLOCKED", "INGESTING"}:
@@ -437,7 +458,10 @@ class CloudUploader(EarthEngineUIUploader):
         self.reconcile()
         self.sync_earth_engine_inventory()
         rows = self.rows()
-        failed = any(r["state"] in {"FAILED", "BLOCKED"} or r.get("error") for r in rows)
+        scoped_rows = [r for r in rows if r["state"] != "LOCAL_RETRY" or self.prepared_files is None
+                       or Path(r["local_file"]) in self.prepared_files]
+        failed = any(r["state"] in {"FAILED", "BLOCKED", "LOCAL_RETRY", "RELEASING_STAGING"} or r.get("error")
+                     for r in scoped_rows)
         pending = any(r["state"] in PENDING for r in rows)
         self.logger.info("Cloud queue: %s verified, %s pending, %s failed/blocked. Local cleanup remains a separate option.",
             sum(r["state"] == "VERIFIED" for r in rows), sum(r["state"] in PENDING for r in rows),

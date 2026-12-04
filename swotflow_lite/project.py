@@ -19,7 +19,8 @@ from swotflow.earthengine.cloud.config import CloudConfig
 LITE_DEFAULTS = {"schema_version": 1, "batch_mosaics": 50, "batch_source_gib": 2.0,
                  "max_prepared_gib": 20.0, "min_free_gib": 10.0, "zone_batch_window": "adaptive",
                  "mode": "prepare", "start_after_plan": False, "cleanup_intermediates": True, "cleanup_mosaics": True,
-                 "overlap_ee_ingestion": False, "prepare_one_ahead": False, "max_pending_batches": 2}
+                 "overlap_ee_ingestion": False, "prepare_one_ahead": False, "max_pending_batches": 2,
+                 "recover_staging": True}
 
 
 @contextmanager
@@ -97,6 +98,8 @@ def validate(config: dict, *, cloud: bool = False) -> None:
         raise ValueError("Prepare next batch must be enabled or disabled.")
     if type(settings.get("prepare_one_ahead", False)) is not bool:
         raise ValueError("Local batch lookahead must be enabled or disabled.")
+    if type(settings.get("recover_staging", True)) is not bool:
+        raise ValueError("Interrupted staging cleanup must be enabled or disabled.")
     pending = settings.get("max_pending_batches", 2)
     if type(pending) is not int or not 1 <= pending <= 8:
         raise ValueError("Maximum unfinished ingestion batches must be between 1 and 8.")

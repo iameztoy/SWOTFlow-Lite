@@ -145,6 +145,21 @@ def plan_zone_batches(granules: list[DownloadGranule], *, previous: list[dict], 
     return result
 
 
+def check_source_partition(snapshot: dict, expected: dict, batches: list[dict], assigned: set[str]) -> None:
+    """Account for each preferred NASA file once against the saved catalogue decisions."""
+    remaining = {product_name(row["filename"]) for row in snapshot["selections"] if row["selected"]}
+    for batch in batches:
+        for name, checksum in batch["expected"].items():
+            if name in assigned or name not in remaining or not checksum.get("hash") or checksum != expected.get(name):
+                raise ValueError(f"Planned source is repeated, unexpected or has a different NASA checksum: {name}. "
+                                 "The previous plan was preserved.")
+            remaining.remove(name)
+            assigned.add(name)
+    if remaining:
+        raise ValueError(f"The plan missed {len(remaining)} preferred NASA source(s), including {min(remaining)}. "
+                         "The previous plan was preserved.")
+
+
 def build_plan(project: object, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
     """Persist every NASA scan and reuse immutable batches on explicit refresh."""
     from swotflow.project.lock import automation_lock
@@ -163,6 +178,7 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
         raise ValueError("Science or EE destination changed. Create a separate project; existing checkpoints remain unchanged.")
     prior = {b["id"]: b for b in old.get("batches", [])}
     batches, scans = [], []
+    assigned: set[str] = set()
     first, last = config["download"]["start_date"], config["download"]["end_date"]
     grouping_mode = config["mosaic"].get("grouping_mode", EXACT)
     groups = scope_groups(config)
@@ -193,6 +209,7 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
                     window=config["lite"].get("zone_batch_window", "adaptive"), **options)
             else:
                 current = group_batches(preview.selected_granules, grouping_mode=grouping_mode, **options)
+            check_source_partition(snapshot, expected, current, assigned)
             for batch in current:
                 batch["scan_id"] = preview.history_scan_id
                 if grouping_mode == HEMISPHERE:

@@ -1,5 +1,11 @@
 # Release history
 
+## 0.12.0 - 4 December 2026
+
+- Catalogue / plan checks each batch against the completed NASA selection before saving. Every preferred filename and provider checksum must appear exactly once across the planned batches. Previously started zone windows retain their checkpoints.
+- Cloud can reclaim recoverable automatic staging after an interrupted run. Lite checks the local mosaic and its source receipt, confirms that the intended EE asset is absent, and checks bucket ownership, checksum and generation. Known failed tasks must be terminal. Active or uncertain submissions retain their staging copies.
+- Resume re-admits released mosaics under the staging cap. Statistics records the release separately from verified EE ingestion. If Lite loses power or network access, cleanup can finish on a later connected run.
+
 ## 0.11.1 - 4 December 2026
 
 - Lite checks each Earth Engine inventory before saving it or using it to confirm an upload. A repeated asset ID or pagination token triggers up to two fresh reads from the first page. Persistent failures retain the previous snapshot, and an asset from another collection is reported with its ID.

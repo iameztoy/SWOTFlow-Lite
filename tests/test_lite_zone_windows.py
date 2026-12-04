@@ -17,6 +17,22 @@ from tests.test_lite_grouping import name
 
 
 class ZoneWindowTests(unittest.TestCase):
+    def test_exact_preferred_catalogue_partition_after_replan(self):
+        names = [g.file_name for g in self.granules(["20230101", "20230120"], tiles=["UTM35N"])]
+        first, second = names
+        snapshot = {"selections": [{"filename":name, "selected":1} for name in names]
+                                  + [{"filename":"superseded.nc", "selected":0}]}
+        expected = {name:self.proof for name in names}
+        batches = [{"expected":{name:self.proof}} for name in names]
+        assigned = set()
+        planner.check_source_partition(snapshot, expected, batches, assigned)
+        self.assertEqual(assigned, set(names))
+        for bad in (batches[:1], batches+batches[:1], [{"expected":{first:self.proof, second:{"hash":"different"}}}]):
+            with self.assertRaises(ValueError):
+                planner.check_source_partition(snapshot, expected, bad, set())
+        with self.assertRaises(ValueError):
+            planner.check_source_partition(snapshot, expected, batches, assigned)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
@@ -120,7 +136,8 @@ class ZoneWindowTests(unittest.TestCase):
             scan='-'.join(config.utm_tiles)+'-'+year;scans[scan]=files
             return SimpleNamespace(history_scan_id=scan,selected_granules=files,granules=files)
         def snapshot(scan):
-            return {'status':'complete','candidates':[{'filename':g.file_name} for g in scans[scan]]}
+            return {'status':'complete','candidates':[{'filename':g.file_name} for g in scans[scan]],
+                    'selections':[{'filename':g.file_name,'selected':1} for g in scans[scan]]}
         with mock.patch.object(planner,'build_download_preview',side_effect=preview) as queries, \
              mock.patch.object(planner.CatalogHistory,'snapshot',side_effect=snapshot), \
              mock.patch.object(planner,'expected_checksum',return_value=self.proof):

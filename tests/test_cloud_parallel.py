@@ -16,6 +16,24 @@ from swotflow.earthengine.cloud.transport import GoogleTransport
 
 
 class CloudParallelTests(unittest.TestCase):
+    def test_released_mosaic_waits_for_staging_capacity_then_resumes_once(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        row = self.worker.prepare(self.item)
+        self.worker.prepare_transfer(row)
+        generation = self.transport.upload(row, self.path, self.worker.secrets)
+        row.update(state="STAGED", generation=generation)
+        self.worker.save(row)
+        self.assertTrue(release_staging(self.worker, row))
+        original = self.worker.cloud
+        self.worker.cloud = replace(original, staging_limit_gib=1e-12)
+        self.assertEqual(self.run_worker(), 1)
+        self.assertFalse(self.transport.requests)
+        self.worker.cloud = original
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.assertEqual(self.run_worker(), 0)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertFalse(self.transport.objects)
+
     def test_transfer_uses_isolated_credentials_and_session_without_initializing_ee(self):
         transport = GoogleTransport.__new__(GoogleTransport)
         transport.config = self.config.cloud

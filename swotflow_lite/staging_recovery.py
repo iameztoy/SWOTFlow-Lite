@@ -1,0 +1,70 @@
+"""Handle an interrupted automatic run after its publisher has exited."""
+from contextlib import contextmanager
+import time
+
+from swotflow.earthengine.cloud.recovery import release_staging
+from swotflow.project.lock import automation_lock, upload_lock
+
+
+@contextmanager
+def on_run_exit(project, automatic, plan, stop, progress):
+    """Keep the original processing result and perform independent guarded cleanup."""
+    failed = True
+    try:
+        yield
+        failed = (plan.get("pipeline", {}).get("state") in {"attention", "verification_pending", "storage_pause"}
+                  or any(b["state"] in {"attention", "paused", "storage_pause"} for b in plan["batches"]))
+    finally:
+        if (automatic and (failed or stop.is_set()) and project.config["lite"].get("recover_staging", True)
+                and project.config.get("cloud_upload", {}).get("delete_after_verification", True)):
+            try:
+                settle(project, stop, progress)
+            except Exception as exc:
+                progress(f"Staging recovery deferred ({type(exc).__name__}). Check Cloud and resume the same project.")
+
+
+def settle(project, stop, progress):
+    """Reclaim safe generations and monitor known EE operations, without new uploads."""
+    from swotflow_lite import runner
+    if not (project.root / "00_logs/cloud_uploads.sqlite3").is_file():
+        return
+    with automation_lock(project.root), upload_lock(project.root / "00_logs"):
+        worker = runner.make_cloud_worker(project)
+        try:
+            scope = [r for r in worker.rows() if not r.get("manual_import") and not r.get("deleted_at")
+                     and r["bucket"] == worker.cloud.bucket and r["object"].startswith(worker.cloud.prefix + "/")]
+            if not scope:
+                return
+            progress("Checking interrupted Cloud staging. Confirmed EE tasks can finish; Stop ends the wait.")
+            worker.connect()
+            deadline = time.monotonic() + 60 * worker.config.execution.wait_timeout_minutes
+            poll = max(1, worker.config.execution.task_poll_seconds)
+            while scope:
+                worker.reconcile(selected_rows=scope)
+                watching = []
+                for previous in scope:
+                    row = worker.journal.get(previous["asset_id"])
+                    if row.get("deleted_at"):
+                        continue
+                    try:
+                        if release_staging(worker, row):
+                            progress(f"Released bucket staging; verified local TIFF queued for Resume: {row['asset_id']}")
+                        elif row["state"] == "VERIFIED":
+                            worker.cleanup(row)
+                        elif row["state"] == "INGESTING" and row.get("operation"):
+                            watching.append(row)
+                        elif row["state"] != "PREPARED":
+                            progress(f"Staging retained for review: {row['asset_id']} ({row['state']}).")
+                    except Exception as exc:
+                        row["cleanup_error"] = f"Interrupted staging recovery deferred ({type(exc).__name__})."
+                        worker.save(row)
+                        progress(f"{row['asset_id']}: {row['cleanup_error']}")
+                remaining = deadline - time.monotonic()
+                if not watching:
+                    break
+                if remaining <= 0 or stop.wait(min(poll, remaining)):
+                    progress(f"{len(watching)} EE ingestion(s) may still need staged files. Resume or sync to recheck.")
+                    break
+                scope = watching
+        finally:
+            worker.report.write()
