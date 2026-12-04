@@ -167,6 +167,53 @@ class LiteReviewTests(unittest.TestCase):
         self.assertEqual(result['collection_lineage']['status'],'not_checked')
         self.assertEqual(result['metrics']['Lite originals represented in last verified EE assets'],'1')
 
+    def test_receipt_newer_than_inventory_counts_until_a_later_listing_confirms_or_revokes_it(self):
+        from datetime import datetime, timedelta, timezone
+        from swotflow.consolidation.core import snapshot_asset
+        from swotflow.verification.pipeline import VerificationStore, digest, ingestion_properties
+        batch = self.batch(state="ee_verified")
+        self.save_plan([batch])
+        collection = self.config["destination_parent"]
+        asset = {"id":collection + "/mosaic","type":"IMAGE"}
+        now = datetime.now(timezone.utc)
+        receipt = {"asset_id":asset["id"], "sources":batch["expected"], "phase":"confirmed",
+                   "local_sha256":"a"*64, "token":"verified-revision", "observed_utc":now.isoformat()}
+        asset["properties"] = ingestion_properties(receipt)
+        receipt["asset_fingerprint"] = digest(snapshot_asset(asset))
+        logs = self.root / "00_logs"
+        store = VerificationStore(logs)
+        row = {"asset_id":asset["id"], "state":"VERIFIED", "receipt":receipt}
+        inventory = {"collection":collection, "assets":[], "finished_utc":(now - timedelta(minutes=2)).isoformat()}
+        inventory_path = logs / "verification_ee_inventory.json"
+        write_json(inventory_path, inventory)
+        with mock.patch.object(runner, "cloud_rows", return_value=[row]), \
+                mock.patch.object(statistics, "cloud_rows", return_value=[row]), \
+                mock.patch.object(statistics, "collect_project_insights", return_value=SimpleNamespace(metrics={})):
+            for overrides in ({"phase":"prepared"}, {"asset_fingerprint":""}, {"observed_utc":"unknown"},
+                              {"observed_utc":inventory["finished_utc"]}):
+                with self.subTest(overrides=overrides):
+                    store.record_ingestion({**receipt, **overrides})
+                    self.assertEqual(statistics.snapshot(self.project)["batches"][0]["verified"], 0)
+            store.record_ingestion(receipt)
+            result = statistics.snapshot(self.project)
+            self.assertTrue(result["project_inputs_complete"])
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["batches"][0]["verified"], 1)
+            self.assertEqual(result["tiles"][0]["state"], "collection_review_required")
+            self.assertEqual(result["tables"]["update_mosaics"][0]["state"], "EE verified since last inventory")
+            self.assertEqual(result["tables"]["update_summaries"][0]["ee_verified"], 1)
+            inventory.update(assets=[asset], finished_utc=datetime.now(timezone.utc).isoformat())
+            write_json(inventory_path, inventory)
+            result = statistics.snapshot(self.project)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["tables"]["update_mosaics"][0]["state"], "EE verified")
+            inventory["assets"] = []
+            write_json(inventory_path, inventory)
+            result = statistics.snapshot(self.project)
+            self.assertFalse(result["project_inputs_complete"])
+            self.assertEqual(result["batches"][0]["state"], "attention")
+            self.assertEqual(result["tables"]["update_summaries"][0]["ee_verified"], 0)
+
     def test_duplicate_collection_membership_outside_cloud_queue_blocks_complete(self):
         from swotflow.consolidation.core import snapshot_asset
         from swotflow.verification.pipeline import VerificationStore, ingestion_properties, digest, utc_now

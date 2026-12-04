@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 from swotflow.project.insights import collect_project_insights
-from swotflow_lite.overlap import enabled, covered_by_task, submitted_sources
-from swotflow_lite.runner import verified_source_evidence, batch_verified, cloud_rows
+from swotflow_lite.overlap import active_batches, checked_pipeline_state, enabled, observed_batch_checkpoint, submitted_sources
+from swotflow_lite.runner import verified_source_evidence, cloud_rows
 from swotflow_lite.statistics_details import collect_details
 from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups, project_groups
 
@@ -17,6 +17,7 @@ def collection_lineage(project: object) -> dict:
     """
     from swotflow.catalog.history import read_project_snapshot, represented_inputs, recent
     from swotflow.consolidation.core import snapshot_asset
+    from swotflow.consolidation.register import timestamp
     from swotflow.core.metadata import product_identity_key
     from swotflow.verification.pipeline import VerificationStore, load_inventory, bound_ingestion, digest
     from swotflow.verification.inventory import InventoryError
@@ -31,8 +32,10 @@ def collection_lineage(project: object) -> dict:
         known = {row["asset_id"] for row in represented}
         memberships = {(row["asset_id"], row["filename"]) for row in represented}
         ingestions, pixels = store.ingestions(), store.cloud_receipts()
-        observed_sources = {}
-        asset_source_digests = {}
+        inventory_time = inventory.get("finished_utc")
+        current = recent(inventory_time)
+        sources_by_asset = {}
+        assets_since_inventory = set()
         for asset in inventory["assets"]:
             receipt = ingestions.get(asset["id"], {})
             pixel = pixels.get(asset["id"], {})
@@ -40,20 +43,36 @@ def collection_lineage(project: object) -> dict:
                        pixel.get("sources") if pixel.get("passed") is True and pixel.get("mode") == "full"
                        and pixel.get("asset_fingerprint") == digest(snapshot_asset(asset)) else {})
             if sources:
-                observed_sources.update(sources)
-                asset_source_digests[asset["id"]] = digest(sources)
-                known.add(asset["id"])
-                memberships.update((asset["id"], name) for name in sources)
+                sources_by_asset[asset["id"]] = sources
+        if current:
+            listed = {a["id"] for a in inventory["assets"]}
+            checked_at = timestamp(inventory_time)
+            for asset_id, receipt in ingestions.items():
+                if asset_id in listed or asset_id.rpartition("/")[0] != project.config["destination_parent"]:
+                    continue
+                observed_at = receipt.get("observed_utc")
+                if (receipt.get("phase") == "confirmed" and receipt.get("asset_id") == asset_id and
+                        all(receipt.get(k) for k in ("asset_fingerprint", "local_sha256", "token", "sources")) and
+                        isinstance(observed_at, str) and recent(observed_at) and timestamp(observed_at) > checked_at):
+                    # Individual GET verified this revision after the listing. Retain the
+                    # observation until a newer inventory can include or invalidate it.
+                    sources_by_asset[asset_id] = receipt["sources"]
+                    assets_since_inventory.add(asset_id)
+        known.update(sources_by_asset)
+        memberships.update((asset_id, name) for asset_id, sources in sources_by_asset.items() for name in sources)
         owners = {}
         for asset_id, name in memberships:
             owners.setdefault(product_identity_key(name) or name, set()).add((asset_id, name))
         conflicts = [{"acquisition": identity, "assets": sorted({a for a, _ in values}),
                       "sources": sorted({n for _, n in values})}
                      for identity, values in owners.items() if len(values) > 1]
-        return {"status": "current" if recent(inventory.get("finished_utc")) else "stale",
+        return {"status": "current" if current else "stale",
                 "unresolved_assets": [row for row in unresolved if row["asset_id"] not in known],
                 "conflicts": conflicts,
-                "observed_sources": observed_sources, "asset_source_digests": asset_source_digests,
+                "observed_sources": {n:p for sources in sources_by_asset.values() for n,p in sources.items()},
+                "asset_source_digests": {a:digest(s) for a,s in sources_by_asset.items()},
+                "assets_since_inventory": sorted(assets_since_inventory),
+                "sources_since_inventory": {n for a in assets_since_inventory for n in sources_by_asset[a]},
                 "checked_at": inventory.get("finished_utc", "")}
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"status": "invalid", "unresolved_assets": [], "conflicts": [], "checked_at": "",
@@ -76,6 +95,7 @@ def snapshot(project: object) -> dict:
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
     cloud = cloud_rows(project)
     submitted = submitted_sources(cloud, groups)
+    active = active_batches(plan, cloud) if plan else set()
     verified_groups = set()
     ingesting_groups = set()
     for sources in groups.by_key.values():
@@ -88,13 +108,9 @@ def snapshot(project: object) -> dict:
     download_gaps = []
     for position, batch in enumerate(plan.get("batches", []), 1):
         count = sum(represented.get(k) == v for k,v in batch["expected"].items())
-        state = "ee_verified" if batch_verified(batch, represented) else batch["state"]
-        if state in {"running", "cloud_uploading", "locally_ready"} and covered_by_task(batch, represented, submitted):
-            state = "ee_pending"
-        if state == "ee_verified" and count != len(batch["expected"]):
-            state = "ee_pending"
-        if batch.get("local_finish_pending"):
-            state = batch["state"]
+        all_verified = bool(batch["expected"]) and count == len(batch["expected"])
+        checkpoint = observed_batch_checkpoint(batch, all_verified, represented, submitted, active)
+        state, detail = checkpoint or (batch["state"], batch.get("detail", ""))
         if state in {"download_pending", "source_read_pending"}:
             download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
                                   "end": batch["end"], "batch": batch["id"], "state": state}
@@ -106,7 +122,7 @@ def snapshot(project: object) -> dict:
                      "expected":len(batch["expected"]), "verified": count, "state": state,
                      "ee_verified_mosaics":len(batch["expected"].keys() & verified_groups),
                      "ee_ingesting_mosaics":len(batch["expected"].keys() & ingesting_groups),
-                     "detail":batch.get("detail", "")})
+                     "detail":detail})
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),
@@ -115,11 +131,12 @@ def snapshot(project: object) -> dict:
                "Lite named inputs awaiting extraction review":str(sum(r["state"] == "source_read_pending" for r in download_gaps)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
-               "Lite scheduler status":str(plan.get('pipeline',{}).get('state','sequential')),
+               "Lite scheduler status":checked_pipeline_state(plan.get('pipeline',{}).get('state','sequential'), rows),
                "Lite originals represented in last verified EE assets":str(verified),
                "Lite originals still awaiting verified EE coverage":str(len(expected)-verified),
                "Lite conflicting acquisition ownership":str(len(conflicts)),
                "Lite collection lineage inventory":lineage["status"],
+               "Lite EE images confirmed since last collection inventory":str(len(lineage.get("assets_since_inventory", []))),
                "Lite collection assets with unresolved source lineage":str(len(lineage["unresolved_assets"])),
                "Lite collection conflicting acquisition ownership":str(len(lineage["conflicts"])),
                "Lite plan scope":str(plan.get("scope", "Not planned")), **metrics}
@@ -128,8 +145,7 @@ def snapshot(project: object) -> dict:
     metrics.update({'Lite planned mosaics':str(grouped_count),
                     'Lite mosaics with tile-by-tile grouping':str(exact_count),
                     'Lite planned asset reduction from grouping':str(exact_count-grouped_count)})
-    from swotflow_lite.overlap import active_batches
-    metrics['Lite ingestion batches awaiting verification'] = str(len(active_batches(plan, cloud))) if plan else '0'
+    metrics['Lite ingestion batches awaiting verification'] = str(len(active))
     manual = [r for r in cloud if r.get("manual_import")]
     metrics.update({
         "Manual batches: source copies removed":str(sum(bool(r["manual_import"].get("deleted_at")) for r in manual)),
@@ -169,6 +185,6 @@ def snapshot(project: object) -> dict:
             "empty_catalogue_windows":[s for s in plan.get("scans",[]) if s["preferred_files"]==0],
             "project_inputs_complete":inputs_complete, "complete":complete,
             "status":"not_planned" if not plan else "plan_required" if not details["scope_matches"] or any(t["state"]=="plan_required" for t in details["tiles"]) else "no_available_acquisitions" if not expected else "ee_verified" if complete else "collection_review_required" if inputs_complete else "incomplete",
-            "collection_lineage":{k:v for k,v in lineage.items() if k != "asset_source_digests"},
+            "collection_lineage":{k:v for k,v in lineage.items() if k not in {"asset_source_digests", "sources_since_inventory"}},
             "conflicts":conflicts,
             "note":"EE values reflect recorded verification; use Sync EE for a fresh remote check. Local-only processing is not EE completion."}

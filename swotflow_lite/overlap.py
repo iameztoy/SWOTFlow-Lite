@@ -48,6 +48,34 @@ def active_batches(plan: dict, rows: list[dict]) -> set[str]:
     return {b["id"] for b in plan["batches"] if not sources.isdisjoint(b["expected"])} if sources else set()
 
 
+def observed_batch_checkpoint(batch: dict, verified: bool, represented: dict, inflight: dict,
+                              active: set[str]) -> tuple[str, str] | None:
+    """Project the latest source and task evidence onto a saved EE checkpoint."""
+    if batch.get("local_finish_pending"):
+        return None  # The producer still owns the local stage checkpoint.
+    if verified:
+        return "ee_verified", "All preferred sources have matching confirmed EE provenance."
+    if covered_by_task(batch, represented, inflight):
+        return "ee_pending", "Saved EE tasks cover the outstanding sources. Verification is pending."
+    if batch["state"] == "ee_verified" or (batch["state"] == "ee_pending" and batch["id"] not in active):
+        return "attention", "Full EE coverage is unconfirmed. Review this batch's Cloud receipts before retrying."
+    return None
+
+
+def checked_pipeline_state(saved: str, batches: list[dict]) -> str:
+    """A previously finished pipeline needs current coverage for every batch."""
+    if saved not in {"complete", "verification_pending"}:
+        return saved
+    states = {b["state"] for b in batches}
+    if states == {"ee_verified"}:
+        return "complete"
+    if "attention" in states or not states:
+        return "attention"
+    if states <= {"ee_verified", "ee_pending"}:
+        return "verification_pending"
+    return "attention" if saved == "complete" else saved
+
+
 def reconcile(project: object, progress, *, context: dict | None = None) -> None:
     """Poll recorded tasks and reuse guarded cleanup, without a full inventory scan.
 
@@ -87,21 +115,23 @@ def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, lis
     inflight = submitted_sources(rows, groups)
     active = active_batches(plan, rows)
     for batch in plan["batches"]:
-        if batch.get("local_finish_pending"):
-            # Individual EE receipts already count in Statistics. The producer
-            # owns the batch checkpoint until its local stages also finish.
+        checkpoint = observed_batch_checkpoint(batch, runner.batch_verified(batch, represented), represented, inflight, active)
+        if checkpoint is None:
             continue
-        if runner.batch_verified(batch, represented):
+        state, detail = checkpoint
+        batch.update(state=state, detail=detail)
+        if state in {"ee_verified", "ee_pending"}:
             batch.pop("unverified_sources", None)
-            if confirmed is not None:
-                confirmed.add(batch["id"])
-            batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
-        elif covered_by_task(batch, represented, inflight):
-            batch.pop("unverified_sources", None)
-            batch.update(state="ee_pending", detail="EE tasks recorded; local and bucket files retained until verified.")
-        elif batch["state"] == "ee_pending" and batch["id"] not in active:
-            batch.update(state="attention", detail="EE ingestion remains incomplete; retained files and task errors are available for Resume.")
-    plan.setdefault("pipeline", {}).update(pending_batches=len(active))
+        if state == "ee_verified" and confirmed is not None:
+            confirmed.add(batch["id"])
+    pipeline = plan.setdefault("pipeline", {})
+    pipeline["pending_batches"] = len(active)
+    if "state" in pipeline:
+        state = checked_pipeline_state(pipeline["state"], plan["batches"])
+        if state != pipeline["state"]:
+            detail = ("All planned sources verified in EE." if state == "complete" else
+                      "Check the updated EE verification status of the affected batches.")
+            pipeline.update(state=state, detail=detail)
     write_json(project.root/"00_logs/lite_plan.json", plan)
     if on_verified:
         on_verified(confirmed)

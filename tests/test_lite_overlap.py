@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from swotflow_lite import overlap, runner, statistics, planner
+from swotflow_lite.project import write_json
 from tests import test_lite_review as fixtures
 from tests.test_lite_review import name
 
@@ -109,16 +110,71 @@ class OverlapTests(unittest.TestCase):
 
     def test_failed_task_is_attention_not_complete_and_statistics_keeps_gap(self):
         self.automatic();batch=self.batch(state='ee_pending');plan=self.save_plan([batch])
+        plan["pipeline"] = {"state":"verification_pending"}
         row=self.row(batch,'FAILED')
         with mock.patch.object(runner,'cloud_rows',return_value=[row]), \
              mock.patch.object(runner,'verified_source_evidence',return_value=({},[])):
             overlap.refresh(self.project,plan)
         self.assertEqual(plan['batches'][0]['state'],'attention')
+        self.assertEqual(plan["pipeline"]["state"], "attention")
         with mock.patch.object(statistics,'collect_project_insights',return_value=SimpleNamespace(metrics={})), \
              mock.patch.object(statistics,'verified_source_evidence',return_value=({},[])):
             result=statistics.snapshot(self.project)
         self.assertFalse(result['complete'])
         self.assertEqual(result['metrics']['Lite originals still awaiting verified EE coverage'],'1')
+
+    def test_revoked_verification_downgrades_saved_batch_and_statistics_before_resume(self):
+        batch = self.batch(state="ee_verified")
+        plan = self.save_plan([batch])
+        plan["pipeline"] = {"state":"complete", "detail":"All planned sources verified in EE."}
+        write_json(self.root / "00_logs/lite_plan.json", plan)
+        row = self.row(batch, "BLOCKED")
+        row["error"] = "Previously verified EE asset is absent from the current inventory."
+        with mock.patch.object(runner, "cloud_rows", return_value=[row]), \
+                mock.patch.object(statistics, "cloud_rows", return_value=[row]), \
+                mock.patch.object(statistics, "collect_project_insights", return_value=SimpleNamespace(metrics={})):
+            before = statistics.snapshot(self.project)
+            overlap.refresh(self.project, plan)
+            after = statistics.snapshot(self.project)
+        for result in (before, after):
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["batches"][0]["state"], "attention")
+            self.assertEqual(result["batches"][0]["ee_ingesting_mosaics"], 0)
+            self.assertEqual(result["metrics"]["Lite scheduler status"], "attention")
+            self.assertEqual(result["metrics"]["Lite originals still awaiting verified EE coverage"], "1")
+        self.assertEqual(plan["batches"][0]["state"], "attention")
+        self.assertEqual(plan["pipeline"]["state"], "attention")
+        self.assertEqual(row["state"], "BLOCKED")
+
+    def test_revoked_batch_with_exact_recorded_recovery_task_waits_and_can_reverify(self):
+        batch = self.batch(state="ee_verified")
+        plan = self.save_plan([batch])
+        plan["pipeline"] = {"state":"complete"}
+        row = self.row(batch)
+        with mock.patch.object(runner, "cloud_rows", return_value=[row]):
+            overlap.refresh(self.project, plan)
+            self.assertEqual((batch["state"], plan["pipeline"]["state"]), ("ee_pending", "verification_pending"))
+            self.assertTrue(overlap.submitted(batch, {}, [row]))
+            row["state"] = "VERIFIED"
+            overlap.refresh(self.project, plan)
+        self.assertEqual(batch["state"], "ee_verified")
+        self.assertEqual(plan["pipeline"]["state"], "complete")
+
+    def test_current_inventory_supersedes_stale_verified_receipts_in_statistics(self):
+        from swotflow.verification.pipeline import utc_now
+        batch = self.batch(state="ee_verified")
+        plan = self.save_plan([batch])
+        plan["pipeline"] = {"state":"complete"}
+        logs = self.root / "00_logs"
+        write_json(logs / "lite_plan.json", plan)
+        write_json(logs / "verification_ee_inventory.json", {"collection":self.config["destination_parent"],
+                                                              "assets":[], "finished_utc":utc_now()})
+        with mock.patch.object(statistics, "verified_source_evidence", return_value=(batch["expected"], [])), \
+                mock.patch.object(statistics, "collect_project_insights", return_value=SimpleNamespace(metrics={})):
+            result = statistics.snapshot(self.project)
+        self.assertEqual(result["batches"][0]["state"], "attention")
+        self.assertEqual(result["metrics"]["Lite scheduler status"], "attention")
+        self.assertEqual(result["batches"][0]["verified"], 0)
 
     def test_reconciliation_uses_existing_cleanup_and_retains_disabled_local_files(self):
         worker=mock.Mock()

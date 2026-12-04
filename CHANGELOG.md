@@ -1,5 +1,10 @@
 # Release history
 
+## 0.14.1 - 4 December 2026
+
+- Resume and Statistics recheck a batch previously marked complete against its saved Earth Engine evidence. A missing or changed image is flagged for review. A recorded ingestion covering the outstanding inputs is shown as pending.
+- Statistics counts each newly confirmed ingestion while the rest of the batch is processing. The update summary identifies confirmations made since the last collection inventory. A tile receives its final completion status after the collection inventory confirms coverage across the selected dates.
+
 ## 0.14.0 - 4 December 2026
 
 - **Check for updates…** shows the latest stable GitHub release. Install it while Lite is idle and restart when ready. Work PCs can use an existing Python installation without Git or a GitHub login.

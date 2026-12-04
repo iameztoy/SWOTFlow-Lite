@@ -9,7 +9,7 @@ from swotflow.earthengine.cloud.journal import CloudJournal, utc
 from swotflow.earthengine.cloud.manifest import build_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
-from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest
+from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest, utc_now
 from swotflow.consolidation.core import snapshot_asset
 from swotflow.core.metadata import (
     compact_mosaic_asset_stem, ranged_mosaic_asset_stem, split_mosaic_count,
@@ -264,9 +264,10 @@ class CloudUploader(EarthEngineUIUploader):
                 asset = self.transport.asset(row["asset_id"])
                 if asset:
                     self.validate_asset(row, asset)
+                    observed_at = utc_now()
                     self.store.record_ingestion({**row["receipt"], "phase": "confirmed", "task_id": row.get("operation", ""),
-                        "observed_utc": utc(), "asset_fingerprint": digest(snapshot_asset(asset))})
-                    row.update(state="VERIFIED", verified_at=utc(), error="")
+                        "observed_utc": observed_at, "asset_fingerprint": digest(snapshot_asset(asset))})
+                    row.update(state="VERIFIED", verified_at=observed_at, error="")
                     self.save(row)
                     self.cleanup(row)
                     self._terminal_reviewed.add(row["asset_id"])

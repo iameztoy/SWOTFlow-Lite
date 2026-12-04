@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.14.0 — setup and workflow
+# SWOTFlow Lite v0.14.1 — setup and workflow
 
 ## Updating the application
 

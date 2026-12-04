@@ -87,7 +87,8 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
         elif not expected:
             state = "no_available_acquisitions"
         elif count == len(expected):
-            if lineage.get("conflicts") or lineage.get("unresolved_assets"):
+            if (lineage.get("conflicts") or lineage.get("unresolved_assets") or
+                    not expected.keys().isdisjoint(lineage.get("sources_since_inventory", ()))):
                 state = "collection_review_required"
             elif lineage.get("status") != "current":
                 state = "verification_stale"

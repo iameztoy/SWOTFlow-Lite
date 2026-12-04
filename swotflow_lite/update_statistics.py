@@ -79,6 +79,7 @@ def update_tables(project, plan: dict, revisions: list, searches: list,
         if sources:
             transfers[digest(sources)].append(row)
     conflicts = {n for item in lineage.get("conflicts", []) for n in item.get("sources", [])}
+    confirmed_since_inventory = set(lineage.get("assets_since_inventory", ()))
     current = {n: p for b in plan["batches"] for n, p in b["expected"].items()}
     scan_times = {s["id"]: s.get("started", "") for s in searches}
     previous, scope, previous_id = {}, {}, ""
@@ -124,7 +125,10 @@ def update_tables(project, plan: dict, revisions: list, searches: list,
                     in_scope = all(current.get(n) == p for n, p in sources.items())
                     processed = signature in local or bool(matches)
                     if verified:
-                        state = "EE verified" if lineage["status"] == "current" else "EE verified at last inventory"
+                        if assets[0] in confirmed_since_inventory:
+                            state = "EE verified since last inventory"
+                        else:
+                            state = "EE verified" if lineage["status"] == "current" else "EE verified at last inventory"
                     elif not in_scope:
                         state = "Outside current plan"
                     elif len(assets) > 1 or not conflicts.isdisjoint(sources):
