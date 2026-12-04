@@ -31,6 +31,38 @@ class LiteAppTests(unittest.TestCase):
         self.app=None; self.root=None
         gc.collect()
 
+    def test_update_button_installs_only_after_confirmation_and_can_restart_later(self):
+        from swotflow_lite import app_update, update_boot
+        from swotflow_lite.update_ui import UpdateDialog
+
+        def finish(dialog, event, task):
+            dialog.events.put((event, task()))
+            dialog.drain()
+
+        button = next(b for b in self.app.buttons if b.cget("text") == "Check for updates…")
+        proof = self.project.root / "project.yaml"
+        saved = proof.read_bytes()
+        release = app_update.Release("99.0.0", "a" * 40, "b" * 40)
+        with mock.patch.object(UpdateDialog, "work", finish), \
+             mock.patch.object(update_boot, "update_store", return_value=self.folder / "empty"), \
+             mock.patch.object(app_update, "latest_release", return_value=release), \
+             mock.patch.object(app_update, "install", return_value=True) as install:
+            button.invoke()
+            dialog = self.app.update_dialog
+            install.assert_not_called()
+            self.assertEqual(dialog.action.cget("text"), "Install v99.0.0")
+            dialog.action.invoke()
+            install.assert_called_once()
+            self.assertEqual(dialog.action.cget("text"), "Restart Lite")
+            self.app.stats_busy = True
+            dialog.action.invoke()
+            self.assertFalse(self.app.restart_for_update)
+            self.app.stats_busy = False
+            dialog.close_button.invoke()
+            self.assertIsNone(self.app.update_dialog)
+            self.assertEqual(proof.read_bytes(), saved)
+            self.assertFalse(self.app.stop.is_set())
+
     def test_browser_signin_updates_only_after_success_and_survives_reopen(self):
         from swotflow_lite.planner import science_identity
         from swotflow_lite import runner

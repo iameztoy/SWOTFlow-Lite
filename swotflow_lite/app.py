@@ -37,7 +37,14 @@ class LiteApp:
         self.events=Queue(); self.stop=threading.Event(); self.buttons=[]
         root.title(f"SWOTFlow Lite v{__version__}"); root.geometry("1120x820")
         self.title=tk.StringVar(value="Create or open a separate Lite project")
-        ttk.Label(root,textvariable=self.title,font=("Segoe UI",12,"bold")).pack(anchor="w",padx=14,pady=10)
+        header = ttk.Frame(root)
+        header.pack(fill="x", padx=14, pady=10)
+        ttk.Label(header,textvariable=self.title,font=("Segoe UI",12,"bold")).pack(side="left")
+        self.update_dialog = None
+        self.restart_for_update = False
+        update_button = ttk.Button(header, text="Check for updates…", command=self.check_for_updates)
+        update_button.pack(side="right")
+        self.buttons.append(update_button)
         self.notebook=ttk.Notebook(root); self.notebook.pack(fill="both",expand=True,padx=12)
         self.tabs={}
         for name in ("Project", "Process", "Cloud", "Statistics"):
@@ -622,12 +629,36 @@ class LiteApp:
             self.log.configure(state="normal");self.log.delete("1.0", "1001.0");self.log.configure(state="disabled")
         self.root.after(20 if not self.events.empty() else 150,self.drain)
 
+    def check_for_updates(self) -> None:
+        if self.busy:
+            return
+        if self.update_dialog is not None:
+            self.update_dialog.lift()
+            return
+        from swotflow_lite.update_ui import UpdateDialog
+        self.update_dialog = UpdateDialog(self)
+
     def close(self) -> None:
+        if self.update_dialog is not None and self.update_dialog.installing:
+            self.update_dialog.lift()
+            return
         if self.busy:
             self.stop.set();messagebox.showinfo("Operation active","Stop requested. Let the current stage/Cloud verification finish before closing. Checkpoints survive an unexpected shutdown.")
         else:self.root.destroy()
 
 
-def main() -> None:
+def main() -> int:
     """Launch the separate Lite application."""
-    root=tk.Tk();LiteApp(root);root.mainloop()
+    import os
+    import traceback
+    from swotflow_lite.update_boot import RESTART, STARTUP_FAILED
+    try:
+        root = tk.Tk()
+        app = LiteApp(root)
+    except Exception:
+        traceback.print_exc()
+        return STARTUP_FAILED
+    if notice := os.environ.get("SWOTFLOW_LITE_UPDATE_NOTICE"):
+        app.status.set(notice)
+    root.mainloop()
+    return RESTART if app.restart_for_update else 0

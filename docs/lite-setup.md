@@ -1,4 +1,12 @@
-# SWOTFlow Lite v0.13.0 — setup and workflow
+# SWOTFlow Lite v0.14.0 — setup and workflow
+
+## Updating the application
+
+When Lite is idle, click **Check for updates…** at the top right. Review the published version, choose **Install**, then **Restart Lite** now or reopen it later. Reopen the same project and select **Start / Resume** when you want processing to continue.
+
+For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
+
+The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your Windows user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.
 
 ### Recover staging after an interrupted automatic run
 

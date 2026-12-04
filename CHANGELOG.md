@@ -1,5 +1,11 @@
 # Release history
 
+## 0.14.0 - 4 December 2026
+
+- **Check for updates…** shows the latest stable GitHub release. Install it while Lite is idle and restart when ready. Work PCs can use an existing Python installation without Git or a GitHub login.
+- Lite verifies the release files against the published commit and checks that the new application can load. Updates install side by side. A failed startup returns to the preceding version.
+- **Enable_Lite_Updates.pyz** enables in-app updates on older ZIP installations. Projects, scientific settings, Resume records and Statistics stay in the original data folder.
+
 ## 0.13.0 - 4 December 2026
 
 - Fully automatic processing with **Prepare one batch ahead on disk during Cloud uploads** now sends each finished mosaic as soon as its exact NASA group and TIFF are verified. Tile and zone/hemisphere projects use their existing saved plans.

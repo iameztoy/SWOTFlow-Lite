@@ -1,5 +1,11 @@
 # Application source and local investigations
 
+## Lite releases and the one-time updater
+
+The in-app updater reads the latest published stable release in `iameztoy/SWOTFlow-Lite`. Use a tag such as `v0.14.0` that matches `swotflow_lite.__version__`. It uses GitHub's standard source archive for the tagged commit and checks each file against the Git tree. Future in-app updates need no custom release asset.
+
+For users of older ZIP installations, build the optional bootstrap with `python tools/build_update_installer.py <output-folder>/Enable_Lite_Updates.pyz` from the release commit. Attach that file to the release. The builder includes only committed application files. The stable launcher reads version selections from the user's profile and keeps the existing installation available for recovery.
+
 ## Package layout and entry points
 
 `swotflow_gui.py` is the small top-level GUI launcher. The implementation lives

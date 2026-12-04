@@ -54,7 +54,10 @@ def defaults_path() -> Path:
 
 def create(root: Path, name: str) -> SWOTFlowProject:
     """Create an independent project with native grids and fresh history."""
-    if root.resolve().is_relative_to(APP_ROOT.resolve()):
+    from swotflow_lite.update_boot import installation_root, update_store
+    install = installation_root()
+    if any(root.resolve().is_relative_to(path.resolve())
+           for path in (APP_ROOT, install, update_store(install))):
         raise ValueError("Choose a data folder outside the application checkout.")
     base = yaml.safe_load((APP_ROOT / "config.example.yaml").read_text(encoding="utf-8"))
     staging_default = base["cloud_upload"]["staging_limit_gib"]
