@@ -1501,6 +1501,11 @@ class EarthEngineUIUploader:
         """Scan the input folder and build the list of uploads."""
         self.sync_earth_engine_inventory()
         files = self.collect_input_files()
+        return self.plan_upload_files(files, self.load_mosaic_source_tile_lookup() if files else {})
+
+    def plan_upload_files(self, files: Sequence[Path], source_tile_lookup: Dict[str, List[str]],
+                          *, existing_identity_index=None) -> List[UploadItem]:
+        """Apply the same revision, filtering, naming and Resume rules to prepared paths."""
         if not files:
             self.logger.warning("No matching GeoTIFF files were found in %s", self.config.input_folder)
             return []
@@ -1510,7 +1515,6 @@ class EarthEngineUIUploader:
             self.config.input_folder,
         )
 
-        source_tile_lookup = self.load_mosaic_source_tile_lookup()
         items: List[UploadItem] = []
         for file_path in files:
             asset_name = self.build_asset_name(file_path.stem)
@@ -1535,7 +1539,8 @@ class EarthEngineUIUploader:
         self.archive_invalid_name_attempts(items)
 
         best_local_by_identity = self.best_local_product_candidates(items)
-        existing_identity_index = self.existing_product_identity_index()
+        if existing_identity_index is None:
+            existing_identity_index = self.existing_product_identity_index()
         planned: List[UploadItem] = []
         report_rows: List[Dict[str, str]] = []
         seen_asset_ids: Dict[str, Path] = {}
@@ -1571,8 +1576,10 @@ class EarthEngineUIUploader:
                         final_status="SKIPPED_VERIFIED_REPLACEMENT", error_message="Exact inputs already represented by current full-pixel evidence: " +
                         ", ".join(sorted({active[n]["asset_id"] for n in proof["sources"]}))))
                     continue
-                represented_identities = {product_identity_key(n) for n in active}
-                if any(product_identity_key(n) in represented_identities for n in proof["sources"]):
+                if getattr(self, "_identity_source_snapshot", None) is not active:
+                    self._identity_source_snapshot = active
+                    self._represented_identities = {product_identity_key(n) for n in active}
+                if any(product_identity_key(n) in self._represented_identities for n in proof["sources"]):
                     raise ValueError("Upload contains observations already active in verified EE assets. Use an explicit affected-group replacement; "
                                      "do not add a partially duplicated mosaic: " + item.local_file.name)
             if self.ee_inventory_synced and item.asset_id in self.ee_existing_asset_ids:

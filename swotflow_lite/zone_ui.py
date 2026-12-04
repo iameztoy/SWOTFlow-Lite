@@ -19,7 +19,7 @@ class ZonePanel(ttk.LabelFrame):
         ttk.Label(self, text="Preparation window").grid(row=0, column=0, sticky="w", padx=(0, 12))
         ttk.Combobox(self, textvariable=app.vars["zone_window"], values=list(WINDOWS),
                      state="readonly").grid(row=0, column=1, sticky="ew")
-        ttk.Label(self, text="Fully automatic uploads each prepared batch through Cloud Storage to Earth Engine. "
+        ttk.Label(self, text="Fully automatic sends mosaics through Cloud Storage to Earth Engine. "
                   "The mosaic target and source-size limit can split a window into smaller batches. "
                   "Each mosaic uses one UTC date, cycle and pass. Run Catalogue / plan to apply window changes to unstarted work.",
                   wraplength=750).grid(row=1, column=0, columnspan=2, sticky="w", pady=5)

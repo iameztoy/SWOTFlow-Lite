@@ -121,7 +121,7 @@ def make_cloud_worker(project: object) -> object:
     return CloudUploader(config, configure_logging(config, False), assume_yes=True)
 
 
-def cleanup_verified_mosaics(project):
+def cleanup_verified_mosaics(project, *, keep_batch=None, plan=None):
     """Record actual global sweep counts once, including deletions from older batches."""
     from uuid import uuid4
     from swotflow.project.database import upsert_project_rows
@@ -131,7 +131,21 @@ def cleanup_verified_mosaics(project):
         for key in ("acquisition_start_date", "acquisition_end_date"):
             config.get(section, {}).pop(key, None)
     started = engine.now_text()
-    count, size, errors = engine.cleanup_stage(config, "", "mosaic")
+    plan_path = project.root / "00_logs/lite_plan.json"
+    protected = [keep_batch] if keep_batch else []
+    if plan is None and plan_path.is_file():
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    protected.extend(b for b in (plan or {}).get("batches", []) if b.get("local_finish_pending"))
+    windows = [(b["tile"], b["start"].replace("-", ""), b["end"].replace("-", "")) for b in protected]
+    def retain(path):
+        from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata
+        meta = parse_swot_l2_hr_raster_metadata(path)
+        if not meta:
+            return True
+        tile = meta.fields["coordinate_system"]
+        day = meta.fields["range_beginning"][:8]
+        return any(grid == tile and first <= day <= last for grid, first, last in windows)
+    count, size, errors = engine.cleanup_stage(config, "", "mosaic", **({"retain_path": retain} if protected else {}))
     if count or errors:
         event = dict(event_id=uuid4().hex, tile="ALL", batch="", stage="mosaic_cleanup",
                      status="warning" if errors else "success", start_time=started, end_time=engine.now_text(),
@@ -164,7 +178,7 @@ def sync_and_cleanup(project: object, progress: Callable[[str], None] = lambda _
                 progress("; ".join(errors[:3]))
 
 
-def execute_batch(project, batch, folder, automatic, stop, progress):
+def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready=None):
     """Use the same local checkpoints and science for all scheduling modes."""
     config = project.config
     mode = "automatic" if automatic else "prepare"
@@ -181,15 +195,24 @@ def execute_batch(project, batch, folder, automatic, stop, progress):
         min_free_space_gb=config["lite"]["min_free_gib"], continue_on_tile_failure=True,
         run_id=batch["id"]+"_"+mode, run_dir=folder, refresh_cmr=True, process_by_year=True)
     state_path = folder/"automation_run.json"
+    from swotflow.processing.mosaic import MOSAIC_READY_PREFIX
+
+    def stage_progress(tile, stage, status, message):
+        if stage == "mosaic" and message.startswith(MOSAIC_READY_PREFIX):
+            if on_mosaic_ready is not None:
+                on_mosaic_ready(message[len(MOSAIC_READY_PREFIX):])
+        else:
+            progress(f"{tile} / {stage}: {message}")
+
     if config['mosaic'].get('grouping_mode') == HEMISPHERE:
         from swotflow_lite.grouped_runner import run_group_batch
-        return run_group_batch(project,batch,folder,automatic,stop,progress)
+        return run_group_batch(project,batch,folder,automatic,stop,progress,stage_progress=stage_progress)
     from swotflow.verification.pipeline import digest
     base.setdefault("automation", {})["lite_expected_sources_sha256"] = digest(batch["expected"])
     automation.deferred_download_retry_passes = 0  # Lite schedules the retry after other batches.
     previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
     return engine.run_automation(automation, preflight_state=previous, stop_event=stop,
-        progress_callback=lambda tile, stage, status, message: progress(f"{tile} / {stage}: {message}"))
+        progress_callback=stage_progress)
 
 
 def run(project: object, stop: threading.Event, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
@@ -224,6 +247,25 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 progress("Stopped between batches; Resume preserves completed stages.")
                 break
             represented = verified_sources(project, groups)
+            if batch.get("local_finish_pending"):
+                # The last streamed group can reach EE before extracted cleanup.
+                # Finish the original prepare-only checkpoint even after a mode change.
+                folder = path.parent / "lite_runs" / batch["id"] / (
+                    "grouped" if config["mosaic"]["grouping_mode"] == HEMISPHERE else "prepare")
+                state = execute_batch(project, batch, folder, False, stop, progress)
+                if state.stopped or state.errors or not state.preflight_ok or any(
+                        b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):
+                    batch.update(state="paused" if state.stopped else "attention",
+                                 detail=state.stop_reason or "; ".join(state.errors) or "Local checkpoint needs review.")
+                    write_json(path, plan)
+                    break
+                from swotflow_lite.lookahead import files_for_batch
+                files_for_batch(project, batch, folder)
+                batch.pop("local_finish_pending")
+                batch.update(state="locally_ready", detail="Local processing and cleanup checkpoint completed.")
+                write_json(path, plan)
+                if automatic and config["lite"]["cleanup_mosaics"]:
+                    cleanup_verified_mosaics(project)
             if meter and batch_number == 1:
                 meter.verified({b["id"] for b in plan["batches"] if batch_verified(b, represented)
                                 or (not automatic and b["state"] == "locally_ready")})

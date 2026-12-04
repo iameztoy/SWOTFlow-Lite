@@ -133,13 +133,18 @@ class GroupedRasterTests(unittest.TestCase):
                         state=grouped.run_group_batch(project,batch,folder,False,stop,lambda _:None)
                     self.assertFalse(state.errors,state.errors);self.assertTrue(state.stopped)
                     stop.clear()
+                    from swotflow_lite import runner
+                    c['lite'].update(mode="automatic", prepare_one_ahead=True)
+                    c['mosaic']['workers'] = 2
+                    ready = []
                     with mock.patch.object(engine,'execute_download_result',side_effect=AssertionError('Resume redownloaded')):
-                        state=grouped.run_group_batch(project,batch,folder,False,stop,lambda _:None)
+                        state=runner.execute_batch(project,batch,folder,False,stop,lambda _:None,on_mosaic_ready=ready.append)
                     self.assertFalse(state.errors,state.errors)
                     store=VerificationStore(logs)
                     proofs=[p for p in store.artifacts().values() if p['stage']=='mosaic']
                     self.assertEqual(len(proofs),1)
                     proof=proofs[0];output=Path(proof['path'])
+                    self.assertEqual(ready, [output.name])
                     from swotflow_lite.lookahead import files_for_batch
                     self.assertEqual(files_for_batch(project, batch, folder), {output: (proof["sha256"], batch["expected"])})
                     self.assertTrue(output.name.endswith('_n2.tif'))

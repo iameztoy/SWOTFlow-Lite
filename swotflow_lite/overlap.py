@@ -68,7 +68,7 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
         verified = frozenset((r['asset_id'], r['receipt'].get('token',''))
                              for r in worker.rows() if r['state']=='VERIFIED')
         if project.config["lite"]["cleanup_mosaics"] and context.get('cleaned') != verified:
-            count, size, errors = runner.cleanup_verified_mosaics(project)
+            count, size, errors = runner.cleanup_verified_mosaics(project, plan=context.get("plan"))
             if count or errors:
                 progress(f"Overlap cleanup: {count} verified files; {size/2**30:.3f} GiB; {len(errors)} retained errors.")
             if not errors:
@@ -87,6 +87,10 @@ def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, lis
     inflight = submitted_sources(rows, groups)
     active = active_batches(plan, rows)
     for batch in plan["batches"]:
+        if batch.get("local_finish_pending"):
+            # Individual EE receipts already count in Statistics. The producer
+            # owns the batch checkpoint until its local stages also finish.
+            continue
         if runner.batch_verified(batch, represented):
             batch.pop("unverified_sources", None)
             if confirmed is not None:
@@ -112,7 +116,7 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
     limit = int(project.config["lite"].get("max_pending_batches", 2))
     announced = False
     watch = {"on_verified": on_verified} if on_verified else {}
-    context: dict = {}
+    context: dict = {"plan": plan}
     while not stop.is_set():
         reconcile(project, progress, context=context)
         _, rows = refresh(project, plan, **watch)

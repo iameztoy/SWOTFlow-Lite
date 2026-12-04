@@ -112,6 +112,22 @@ class LiteReviewTests(unittest.TestCase):
         self.assertFalse(result['complete'])
         self.assertEqual(result['status'],'no_available_acquisitions')
 
+    def test_statistics_counts_streaming_groups_during_local_processing(self):
+        batch = self.batch(state="running")
+        second = name(day="20230921")
+        batch["expected"][second] = self.checksum
+        batch.update(end="2023-09-21", groups=2, local_finish_pending=True)
+        self.save_plan([batch])
+        row = dict(state="INGESTING", asset_id="second", operation="task2", receipt={"sources":{second:self.checksum}})
+        with mock.patch.object(statistics, "collect_project_insights", return_value=SimpleNamespace(metrics={})), \
+                mock.patch.object(statistics, "cloud_rows", return_value=[row]), \
+                mock.patch.object(statistics, "verified_source_evidence", return_value=({name():self.checksum}, [])):
+            result = statistics.snapshot(self.project)
+        b, = result["batches"]
+        self.assertEqual((b["state"], b["ee_ingesting_mosaics"], b["ee_verified_mosaics"], b["verified"]),
+                         ("running", 1, 1, 1))
+        self.assertFalse(result["complete"])
+
     def test_unknown_collection_asset_blocks_completeness_but_preserves_project_counts(self):
         from swotflow.consolidation.core import snapshot_asset
         from swotflow.verification.pipeline import VerificationStore, ingestion_properties, digest, utc_now

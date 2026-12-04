@@ -1,5 +1,11 @@
 # Release history
 
+## 0.13.0 - 4 December 2026
+
+- Fully automatic processing with **Prepare one batch ahead on disk during Cloud uploads** now sends each finished mosaic as soon as its exact NASA group and TIFF are verified. Tile and zone/hemisphere projects use their existing saved plans.
+- A single Cloud publisher enforces the configured staging bytes, transfer concurrency, EE ingestion slots and unfinished-batch limit. Early uploads may reserve one extra TIFF beyond the active EE slots, within the staging cap.
+- Resume can finish local cleanup even when all of a batch's mosaics have already reached EE. Statistics shows the number of mosaics ingesting and verified in each processing batch. Partially completed per-band cleanup is revisited on Resume.
+
 ## 0.12.1 - 4 December 2026
 
 - Before writing a mosaic or sending it to the bucket or Earth Engine, Lite checks the complete planned membership. Previously cleaned inputs can reuse a proven complete output. Statistics and Resume reject two partial source lists masquerading as one complete mosaic.

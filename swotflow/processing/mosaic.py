@@ -157,6 +157,7 @@ class MosaicConfig:
     acquisition_end_date: str = ""
     compression: str = "none"
     destination_parent: str = ""
+    notify_ready: bool = False
 
 
 @dataclass
@@ -235,6 +236,8 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> MosaicConfig:
     acquisition_start, acquisition_end = acquisition_window(data)
     config = MosaicConfig(
         input_folder=resolve_path(input_folder, base_dir),
+        notify_ready=(data.get("lite", {}).get("mode") == "automatic"
+                      and data.get("lite", {}).get("prepare_one_ahead", False)),
         output_folder=resolve_path(mosaic_data.get("output_folder", "./mosaics"), base_dir),
         grouping_mode=str(
             mosaic_data.get("grouping_mode", GROUPING_MODE_UTM_ZONE)
@@ -593,12 +596,19 @@ def write_mosaic_manifest(config: MosaicConfig, rows: Iterable[Dict[str, str]]) 
     )
 
 
+MOSAIC_READY_PREFIX = "SWOTFLOW_MOSAIC_READY\t"
+
+
 def checkpoint_mosaic_result(config: MosaicConfig, row: Dict[str, str]) -> None:
     """Persist each completed group without rereading/exporting the whole history."""
     if mosaic_manifest_completed(row) and row.get("output_file"):
         upsert_project_rows(
             config.manifest_csv, [row], dataset="mosaic_manifest", export_csv=False,
         )
+        if (config.notify_ready and config.verified_workflow and config.require_all_inputs
+                and row["status"] in {"MOSAIC_CREATED", "COPIED_SINGLETON", "SKIPPED_EXISTS"}):
+            # Use the final counted path from the worker, including for process-pool results.
+            print(MOSAIC_READY_PREFIX + Path(row["output_file"]).name, flush=True)
 
 
 def write_mosaic_workflow_manifest(config: MosaicConfig, rows: Iterable[Dict[str, str]]) -> None:

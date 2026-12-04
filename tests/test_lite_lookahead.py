@@ -28,7 +28,7 @@ class SchedulerTests(unittest.TestCase):
         prepared, published, rows = [], [], []
         first, second, third = [b["id"] for b in batches]
 
-        def prepare(project, batch, folder, automatic, stop_event, progress):
+        def prepare(project, batch, folder, automatic, stop_event, progress, *, on_mosaic_ready=None):
             key = batch["id"]
             self.assertFalse(automatic)
             if key == second:
@@ -95,7 +95,7 @@ class SchedulerTests(unittest.TestCase):
         first, healthy, last = (b["id"] for b in batches)
         self.save_plan(batches)
         attempts, published, rows = [], [], []
-        def prepare(project, batch, folder, automatic, stop, progress):
+        def prepare(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready=None):
             key = batch["id"]
             attempts.append(key)
             state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(project.root, project.config,

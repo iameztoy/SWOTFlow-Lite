@@ -1,0 +1,231 @@
+"""Use real Lite checkpoints, metadata and byte reservations with in-memory GCS/EE."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import replace
+import json
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from swotflow.processing.mosaic import MosaicConfig
+from swotflow.verification.pipeline import file_hash, settings_key
+from swotflow_lite import grouping, lookahead, overlap, runner
+from swotflow_lite.project import write_json
+from swotflow_lite.streaming import ReadyMosaics
+from tests import test_cloud_parallel as cloud
+from tests.test_lite_grouping import name
+
+
+class StreamingTests(unittest.TestCase):
+    def setUp(self):
+        cloud.CloudParallelTests.setUp(self)
+        self.config.lite_project = True
+        logs = self.worker.store.logs
+        self.mosaic = MosaicConfig(self.path.parent, self.path.parent, grouping_mode=grouping.HEMISPHERE,
+                                   require_all_inputs=True, manifest_csv=logs / "mosaic_manifest.csv")
+        self.batch = dict(id="month", tile="UTM35S", tiles=["UTM35L", "UTM35M"], expected={},
+                          start="2023-09-01", end="2023-09-30", grouping_mode=grouping.HEMISPHERE,
+                          groups=2, state="running", local_finish_pending=True)
+        self.files = []
+        for orbit in ("555", "556"):
+            path = self.path.with_name(self.path.name.replace("UTM35L", "UTM35S")
+                                       .replace("_555_", f"_{orbit}_").replace(".tif", "_n2.tif")).resolve()
+            path.write_bytes(b"fixture bytes")
+            sources, inputs = {}, {}
+            for tile, counter in (("UTM35L", "01"), ("UTM35M", "02")):
+                original = name(tile, orbit=orbit).replace("_01.nc", f"_{counter}.nc")
+                source = {original: {"algorithm": "md5", "hash": "1" * 32, "size": 20}}
+                extracted = (self.root / Path(original).with_suffix(".tif")).resolve()
+                inputs[str(extracted)] = "a" * 64
+                self.store_proof(dict(stage="extract", path=str(extracted), sha256="a"*64, sources=source))
+                sources.update(source)
+            proof = dict(self.proof, path=str(path), sha256=file_hash(path), size=path.stat().st_size,
+                         settings=settings_key("mosaic", self.mosaic), inputs=inputs, sources=sources,
+                         valid_source_count=2)
+            self.store_proof(proof)
+            self.files.append((path, (proof["sha256"], sources)))
+            self.batch["expected"].update(sources)
+        self.plan = {"batches":[self.batch]}
+        write_json(logs / "lite_plan.json", self.plan)
+        self.stop = threading.Event()
+        self.stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.prepared_files, self.worker.ready_stream = {}, self.stream
+
+    def store_proof(self, proof):
+        with self.worker.store.connection(True) as db:
+            db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES (?,?,?,?)",
+                       (proof["path"], proof["stage"], "", json.dumps(proof)))
+
+    def test_submits_before_next_mosaic_and_reuses_confirmed_files_on_resume(self):
+        first, second = [p for p, _ in self.files]
+        self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=first.stat().st_size/2**30)
+        self.config.upload.completion_mode = "wait_for_ee"
+        started = threading.Event()
+        def submit(rid, manifest):
+            operation = real_submit(rid, manifest)
+            started.set()
+            return operation
+        real_submit = self.transport.submit
+        self.transport.submit = submit
+        peak = []
+        original_save = self.worker.save
+        def save(row):
+            original_save(row)
+            peak.append(self.worker.journal.live_bytes(self.worker.cloud.bucket))
+        with mock.patch.object(self.worker, "save", side_effect=save), ThreadPoolExecutor(1) as pool:
+            self.stream.notify(first.name)
+            future = pool.submit(self.worker.run)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertFalse(future.done())
+                self.assertEqual(len(self.transport.requests), 1)
+                self.assertFalse(overlap.submitted(self.batch, {}, self.worker.rows()))
+                self.stream.notify(first.name)
+                self.stream.notify(second.name)
+            finally:
+                self.stream.finish(dict(self.files))
+            self.assertEqual(future.result(timeout=8), 0)
+        self.assertEqual(max(peak), first.stat().st_size)
+        self.assertEqual(self.transport.objects, {})
+        self.assertEqual(len(self.transport.operations), 2)
+        self.assertTrue(all(p.exists() for p, _ in self.files))
+        self.assertEqual(self.worker.sync_earth_engine_inventory.call_count, 2)
+        for row in self.worker.rows():
+            props = row["manifest"]["properties"]
+            self.assertEqual((props["swot_processing_min"], props["swot_processing_max"]), ("PGD0_01", "PGD0_02"))
+            self.assertEqual(props["swot_valid_source_count"], 2)
+            self.assertEqual(json.loads(props["swot_source_utm_tiles"]), ["UTM35L", "UTM35M"])
+            self.assertEqual(row["state"], "VERIFIED")
+            self.assertTrue(row["deleted_at"])
+        stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.ready_stream = stream
+        stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(self.transport.requests), 2)
+
+    def test_rejects_partial_or_changed_group_before_transfer(self):
+        path, _ = self.files[0]
+        proof = self.worker.store.artifact(path)
+        proof["sources"].pop(next(iter(proof["sources"])))
+        self.store_proof(proof)
+        self.stream.notify(path.name)
+        with self.assertRaisesRegex(ValueError, "source list"):
+            self.worker.run()
+        self.assertEqual(self.transport.events, [])
+
+    def test_serial_transfer_finishes_smaller_group_and_keeps_oversize_mosaic_local(self):
+        first, second = [p for p, _ in self.files]
+        first.write_bytes(b"X" * 100)
+        proof = self.worker.store.artifact(first)
+        proof.update(sha256=file_hash(first), size=100)
+        self.store_proof(proof)
+        self.worker.cloud = replace(self.worker.cloud, concurrent_uploads=1,
+                                    staging_limit_gib=second.stat().st_size/2**30)
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.stream.notify(first.name)
+        self.stream.notify(second.name)
+        self.stream.finish({})
+        self.assertEqual(self.worker.run(), 1)
+        rows = self.worker.rows()
+        self.assertEqual([(r["local_file"], r["state"]) for r in rows], [(str(second), "VERIFIED")])
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertFalse(self.transport.objects)
+        self.assertTrue(first.is_file())
+
+    def test_changed_bytes_and_proof_after_first_handoff_are_rejected(self):
+        path, expected = self.files[0]
+        self.stream.notify(path.name)
+        self.assertEqual(self.stream.read(), ({path: expected}, False))
+        self.stream.finish({path: ("changed", expected[1])})
+        with self.assertRaisesRegex(ValueError, "changed between"):
+            self.stream.read()
+
+    def test_rechecks_unfinished_batch_limit_and_stop_before_first_transfer(self):
+        previous = dict(self.batch, id="older", expected={"old": {}})
+        self.plan["batches"].insert(0, previous)
+        row = dict(state="INGESTING", receipt={"sources":{"old": {}}})
+        self.assertFalse(self.stream.has_batch_slot([row]))
+        self.assertTrue(self.stream.has_batch_slot([]))
+        self.stream.notify(self.files[0][0].name)
+        self.stop.set()
+        self.assertEqual(self.worker.run(), 0)
+        self.assertFalse(self.transport.events)
+
+    def test_controller_resumes_local_cleanup_even_if_every_ingestion_already_finished(self):
+        self.exercise_controller(interrupt=True)
+
+    def test_controller_finishes_streamed_batch_and_second_resume_is_idle(self):
+        self.exercise_controller(interrupt=False)
+
+    def exercise_controller(self, *, interrupt):
+        project = SimpleNamespace(root=self.root, config={
+            "destination_parent": self.config.destination_parent, "download": {
+                "utm_tiles": ["UTM35L", "UTM35M"], "start_date": "2023-09-01", "end_date": "2023-09-30"},
+            "extract":{}, "upload":{}, "mosaic":{"grouping_mode":grouping.HEMISPHERE}, "lite":{"mode":"automatic", "prepare_one_ahead":True,
+                "cleanup_mosaics":True, "recover_staging":False}, "artifacts":{"report_csv":str(self.config.artifacts.report_csv)}})
+        self.batch.pop("local_finish_pending")
+        self.batch.update(source_bytes=80, state="pending")
+        self.plan.update(science=runner.science_identity(project.config), scope={"tiles":["UTM35L","UTM35M"],
+                         "start":"2023-09-01","end":"2023-09-30"})
+        plan_path = self.root / "00_logs/lite_plan.json"
+        write_json(plan_path, self.plan)
+        ingested = threading.Event()
+        calls = []
+        real_delete = self.transport.delete
+        def deleted(row):
+            real_delete(row)
+            if len(self.transport.assets) == 2 and not self.transport.objects:
+                ingested.set()
+        self.transport.delete = deleted
+        def local(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready):
+            calls.append(batch["id"])
+            config = runner.engine.AutomationConfig(project.root, project.config, ["UTM35S"],
+                         batch["start"], batch["end"], run_id=batch["id"], run_dir=folder)
+            state = runner.engine.ensure_run_state(config)
+            state.preflight_ok = True
+            runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(state.run_id,
+                                                                   "UTM35S", "mosaic", "success"))
+            if len(calls) == 1:
+                for path, _ in self.files:
+                    on_mosaic_ready(path.name)
+                self.assertTrue(ingested.wait(8), "EE should finish while local preparation is still open")
+                self.assertTrue(json.loads(plan_path.read_text())["batches"][0]["local_finish_pending"])
+                if interrupt:
+                    stop.set()
+                    state.stopped, state.stop_reason = True, "Stop after mosaic"
+            if not state.stopped:
+                runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(state.run_id,
+                                                                 "UTM35S", "extracted_cleanup", "success"))
+            return state
+        with ExitStack() as stack:
+            def cleanup(config, tile, stage, *, retain_path):
+                path = self.files[0][0]
+                self.assertTrue(retain_path(path))
+                self.assertFalse(retain_path(path.with_name(path.name.replace("20230920", "20230820"))))
+                return 0, 0, []
+            stack.enter_context(mock.patch.object(runner.engine, "cleanup_stage", side_effect=cleanup))
+            for module, attribute, replacement in (
+                    (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                    (runner, "storage_problem", lambda *_: ""), (runner, "execute_batch", local),
+                    (runner, "make_cloud_worker", lambda _: self.worker), (runner, "cloud_rows", lambda _:self.worker.rows()),
+                    (overlap, "reconcile", lambda *a, **k:self.worker.reconcile()),
+                    (lookahead, "local_config", lambda *a:{}), (lookahead, "mosaic_config", lambda *a:self.mosaic),
+                    (lookahead, "files_for_batch", lambda *a:dict(self.files))):
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            messages = []
+            plan = runner.run(project, self.stop, messages.append)
+            self.assertEqual(runner.verified_sources(project), self.batch["expected"])
+            if interrupt:
+                self.assertEqual(plan["pipeline"]["state"], "paused")
+                self.assertEqual(plan["batches"][0]["state"], "paused")
+                self.assertTrue(all(path.is_file() for path, _ in self.files))
+                self.stop.clear()
+                plan = runner.run(project, self.stop)
+            self.assertEqual(plan["pipeline"]["state"], "complete", messages)
+            self.assertNotIn("local_finish_pending", plan["batches"][0])
+            runner.run(project, self.stop)
+        self.assertEqual(len(calls), 2 if interrupt else 1)
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertFalse(self.transport.objects)

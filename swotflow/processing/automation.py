@@ -1217,6 +1217,8 @@ def cleanup_stage(
     config: Mapping[str, Any],
     tile: str,
     stage: str,
+    *,
+    retain_path: Callable[[Path], bool] | None = None,
 ) -> tuple[int, int, list[str]]:
     """Delete safe cleanup candidates for one automation cleanup stage.
 
@@ -1233,6 +1235,8 @@ def cleanup_stage(
             return False
         scope_path = Path((getattr(candidate, "verification_guard", None) or {}).get("sidecar_parent", candidate.path))
         scope_path = geotiff_scope_path(scope_path)
+        if retain_path is not None and retain_path(scope_path):
+            return False
         if not within_acquisition_window(scope_path, window_start, window_end):
             return False
         if config.get("automation", {}).get("yearly_batch", False):

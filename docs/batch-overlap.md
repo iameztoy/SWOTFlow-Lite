@@ -1,4 +1,4 @@
-# Batch overlap and worker tuning — v0.12.1
+# Batch overlap and worker tuning — v0.13.0
 
 In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
 
@@ -14,9 +14,11 @@ Cloud copies are checked/deleted during upload and between local batches. If ing
 
 ### Prepare one batch ahead on disk
 
-In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to start local work while the previous batch is still transferring or waiting for EE submission slots. The option defaults to off for existing and new projects and includes the older ingestion overlap behavior. One Cloud worker handles prepared batches in order. The next batch may enter the bucket while the previous one's last EE operations are running, subject to the unfinished-batch limit, the existing staging cap and server capacity. A ready batch waits locally when a limit is reached. Finished bucket objects are eligible for deletion after verification when Cloud cleanup is enabled.
+In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to upload each finished mosaic while the rest of the batch is being mosaicked or cleaned. The option defaults to off. Download and extraction run as batch stages. When a TIFF is ready, Lite checks its bytes, processing settings, extraction receipts and complete planned NASA source list. One Cloud publisher handles ready mosaics in order of availability and reserves space for each entire file before transfer.
 
-Statistics → Tiles and dates → Processing batches distinguishes local preparation, locally ready, Cloud uploading, EE pending and verified. Only exact source receipts contribute to verified coverage. On Stop, the active stages can finish. Resume checks the durable journal before sending retained files. The progress log on screen is bounded, and older entries remain available in stage logs and Statistics.
+Ready TIFFs wait on local disk when a limit is reached. The configured staging cap (3 GiB by default) includes reserved and uploaded bytes. The streaming queue can reserve one extra TIFF beyond the configured EE slots, subject to the byte cap. Following verified ingestion, the publisher can remove the matching bucket generation and reuse the space. The next batch can prepare during these transfers. Network speed, local preparation and EE scheduling determine the actual gap between submissions.
+
+Statistics → Tiles and dates → Processing batches lists ingesting and verified mosaics separately from the local stage. Stop ends new admissions while active transfers settle. Resume checks recorded operations and completes outstanding local stages and cleanup, including when EE has already verified the full batch.
 
 ## Worker controls
 

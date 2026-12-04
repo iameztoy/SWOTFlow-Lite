@@ -249,8 +249,8 @@ class LiteApp:
             self.ahead_control.grid()
             self.overlap_control.configure(state="disabled" if self.prepare_ahead.get() else "normal")
             if self.prepare_ahead.get():
-                self.route_help.set("One verified local batch can wait while Cloud sends the previous batch. "
-                                    "The staging cap and unfinished ingestion limit still apply.")
+                self.route_help.set("Each finished mosaic can upload once its complete NASA source group is verified. "
+                                    "Local preparation continues while Earth Engine ingests. The Cloud limits still apply.")
         else:
             self.overlap_control.grid_remove()
             self.ahead_control.grid_remove()

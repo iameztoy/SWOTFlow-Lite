@@ -45,6 +45,9 @@ class CloudUploader(EarthEngineUIUploader):
         self._inventory_source_owners = {}
         self._cleanup_retries = {}
         self.prepared_files = None
+        self.ready_stream = None
+        self._stream_asset_paths = {}
+        self._stream_identities = None
 
     def collect_input_files(self):
         if self.prepared_files is None:
@@ -384,6 +387,49 @@ class CloudUploader(EarthEngineUIUploader):
         self.reconcile()
         return super().sync_existing_assets_to_report()
 
+    def plan_stream_files(self, files):
+        """Plan newly verified groups against the current inventory, without relisting EE per TIFF."""
+        from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata, processing_version_summary
+        tiles, prior, paths = {}, {}, []
+        if not hasattr(self, "_mosaic_version_lookup"):
+            self._mosaic_version_lookup = {}
+        for path, evidence in files.items():
+            sha, sources = evidence
+            asset = f"{self.config.destination_parent}/{self.build_asset_name(path.stem)}"
+            if self._stream_asset_paths.setdefault(asset, path) != path:
+                raise ValueError(f"Different local mosaics resolve to the same Earth Engine asset ID: {asset}")
+            self.check_membership(asset, sources, path)
+            existing = self.journal.get(asset)
+            if existing:
+                if existing["sha256"] != sha or existing["receipt"]["sources"] != sources:
+                    raise ValueError(f"Recorded ingestion evidence conflicts with {path.name}.")
+                if existing["state"] == "VERIFIED" or (existing["state"] == "INGESTING" and existing.get("operation")):
+                    continue
+            prior[asset] = self.report.rows.get(asset, {}).copy()
+            fields = [parse_swot_l2_hr_raster_metadata(name).fields for name in sources]
+            tiles[path.name] = sorted({f["coordinate_system"] for f in fields})
+            self._mosaic_version_lookup[path.name] = processing_version_summary(fields)
+            self.prepared_files[path] = evidence
+            paths.append(path)
+        if not paths:
+            return []
+        if self._stream_identities is None:
+            self._stream_identities = self.existing_product_identity_index()
+        items = self.plan_upload_files(paths, tiles, existing_identity_index=self._stream_identities)
+        for item in items:
+            if item.product_identity:
+                self._stream_identities[item.product_identity] = {"asset_id": item.asset_id,
+                    "processing_level": item.processing_level, "source": "ready mosaic"}
+        self.check_previous_submissions(items, prior)
+        return items
+
+    def check_previous_submissions(self, items, previous_rows):
+        for item in items:
+            prior = previous_rows.get(item.asset_id, {})
+            if not self.journal.get(item.asset_id) and prior.get("submit_time") and prior.get("final_status") in {
+                    "UNKNOWN_AFTER_CLICK", "SUBMITTED", "SUBMITTED_PENDING_VERIFICATION", "RUNNING", "READY"}:
+                raise ValueError("Unresolved browser upload exists. Reconcile it using Browser before switching backend: " + item.asset_name)
+
     def _run(self):
         self.connect()
         for row in self.rows():
@@ -404,19 +450,20 @@ class CloudUploader(EarthEngineUIUploader):
         if any(r.get("manual_import") and r["state"] != "VERIFIED" for r in self.rows()):
             raise ValueError("A manual bucket batch is still pending. Import/resume that batch before automatic transfers; its records remain unchanged.")
         self.reconcile()
-        previous_rows = {key: dict(value) for key, value in self.report.rows.items()}
-        items = self.build_upload_plan()
-        # Never transfer a retained browser uncertainty via another backend.
-        for item in items:
-            prior = previous_rows.get(item.asset_id, {})
-            if not self.journal.get(item.asset_id) and prior.get("submit_time") and prior.get("final_status") in {
-                    "UNKNOWN_AFTER_CLICK", "SUBMITTED", "SUBMITTED_PENDING_VERIFICATION", "RUNNING", "READY"}:
-                raise ValueError("Unresolved browser upload exists. Reconcile it using Browser before switching backend: " + item.asset_name)
+        if self.ready_stream is not None:
+            if self.ready_stream.cancelled:
+                return 0
+            self.sync_earth_engine_inventory()
+            items = []
+        else:
+            previous_rows = {key: dict(value) for key, value in self.report.rows.items()}
+            items = self.build_upload_plan()
+            self.check_previous_submissions(items, previous_rows)
         if not self.assume_yes and self.config.execution.require_confirmation:
             if input(f"Upload {len(items)} mosaic(s) through paid Cloud Storage? Type yes: ").strip().lower() != "yes":
                 return 0
         deadline = time.monotonic() + self.config.execution.wait_timeout_minutes * 60
-        if self.cloud.concurrent_uploads > 1:
+        if self.cloud.concurrent_uploads > 1 or self.ready_stream is not None:
             from swotflow.earthengine.cloud.parallel import run_parallel
             remaining = run_parallel(self, items, deadline)
             return self.finish_queue(remaining)

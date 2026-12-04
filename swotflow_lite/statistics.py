@@ -76,6 +76,14 @@ def snapshot(project: object) -> dict:
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
     cloud = cloud_rows(project)
     submitted = submitted_sources(cloud, groups)
+    verified_groups = set()
+    ingesting_groups = set()
+    for sources in groups.by_key.values():
+        representative = next(iter(sources))
+        if all(represented.get(n) == v for n, v in sources.items()):
+            verified_groups.add(representative)
+        elif all(submitted.get(n) == v for n, v in sources.items()):
+            ingesting_groups.add(representative)
     rows = []
     download_gaps = []
     for position, batch in enumerate(plan.get("batches", []), 1):
@@ -85,6 +93,8 @@ def snapshot(project: object) -> dict:
             state = "ee_pending"
         if state == "ee_verified" and count != len(batch["expected"]):
             state = "ee_pending"
+        if batch.get("local_finish_pending"):
+            state = batch["state"]
         if state in {"download_pending", "source_read_pending"}:
             download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
                                   "end": batch["end"], "batch": batch["id"], "state": state}
@@ -93,7 +103,10 @@ def snapshot(project: object) -> dict:
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),
                      "mosaics":batch.get("groups",0), "source_gib":round(batch.get("source_bytes",0)/2**30,3), "id": batch["id"], "tile": batch["tile"], "start": batch["start"], "end": batch["end"],
                      "source_tiles":batch_tiles(batch), "grouping":batch.get('grouping_mode',EXACT),
-                     "expected":len(batch["expected"]), "verified": count, "state": state, "detail":batch.get("detail", "")})
+                     "expected":len(batch["expected"]), "verified": count, "state": state,
+                     "ee_verified_mosaics":len(batch["expected"].keys() & verified_groups),
+                     "ee_ingesting_mosaics":len(batch["expected"].keys() & ingesting_groups),
+                     "detail":batch.get("detail", "")})
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),

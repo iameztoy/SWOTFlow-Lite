@@ -67,7 +67,7 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
 
 
 def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
-                    stop: threading.Event, progress: Callable[[str],None]) -> engine.AutomationRunState:
+                    stop: threading.Event, progress: Callable[[str],None], *, stage_progress=None) -> engine.AutomationRunState:
     """Resume shared stages, checking headroom, source selection and group completeness."""
     assert_project_not_reset(project.root/'00_logs')
     config = group_config(project, batch, folder, automatic)
@@ -82,7 +82,11 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
         state = engine.load_automation_run_state(folder/'automation_run.json') if (folder/'automation_run.json').exists() else engine.ensure_run_state(automation)
         state.config=automation;state.errors=[];state.stopped=False;state.stop_reason=''
         state.preflight_ok=True;state.started_at=engine.now_text();state.finished_at=''
-        completed={r.stage for r in engine.latest_stage_results_by_key(state).values() if r.status=='success'}
+        latest = list(engine.latest_stage_results_by_key(state).values())
+        completed = {r.stage for r in latest if r.status == 'success'}
+        for stage in ('raw_cleanup', 'extracted_cleanup'):
+            if not set(batch_tiles(batch)) <= {r.tile for r in latest if r.stage == stage and r.status == 'success'}:
+                completed.discard(stage)
         reusable=set()
         if path.exists():
             saved=yaml.safe_load(path.read_text(encoding='utf-8')) or {}
@@ -94,7 +98,7 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
         engine.write_tile_config(config,path);engine.write_run_state(state)
         stages=['download','duplicates','extract','raw_cleanup','mosaic','extracted_cleanup']
         if automatic:stages.extend(['upload','ee_sync','mosaic_cleanup'])
-        callback=lambda tile,stage,status,message:progress(f'{tile} / {stage}: {message}')
+        callback=stage_progress or (lambda tile,stage,status,message:progress(f'{tile} / {stage}: {message}'))
         try:
             for stage in stages:
                 if stop.is_set():

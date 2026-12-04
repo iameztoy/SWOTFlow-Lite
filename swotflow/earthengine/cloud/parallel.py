@@ -30,10 +30,21 @@ def run_parallel(worker, items, deadline):
     poll = max(0.05, worker.config.execution.task_poll_seconds)
     next_poll = 0.0
     halted = False
+    stream = worker.ready_stream
+    closed = stream is None
+    stream_error = None
 
     def eligible(row, phase):
         key = (row["asset_id"], phase)
         return attempts.get(key, 0) < retries and time.monotonic() >= retry_after.get(key, 0)
+
+    def fits(item, free_bytes):
+        if item.local_file.stat().st_size <= free_bytes:
+            return True
+        if item.asset_id in worker._journal_asset_ids:
+            row = worker.journal.get(item.asset_id)
+            return row is not None and row["state"] != "LOCAL_RETRY" and not row.get("deleted_at")
+        return False
 
     def failure(row, phase, exc):
         nonlocal halted
@@ -64,6 +75,8 @@ def run_parallel(worker, items, deadline):
             if now >= deadline and not halted:
                 worker.logger.warning("Cloud deadline reached; finishing active transfers and saving pending work.")
                 halted = True
+            if stream is not None and stream.cancelled:
+                halted = True
             for future in list(futures):
                 if not future.done():
                     continue
@@ -90,9 +103,24 @@ def run_parallel(worker, items, deadline):
                 wait(futures, timeout=min(poll, 1), return_when=FIRST_COMPLETED)
                 continue
 
+            if not closed:
+                try:
+                    ready, closed = stream.read()
+                    if ready:
+                        remaining.extend(worker.plan_stream_files(ready))
+                except Exception as exc:
+                    # Capture generations for transfers already underway before
+                    # returning the error. Resume can then reuse or release them.
+                    stream_error = exc
+                    halted = True
+                    continue
+                if stream.cancelled:
+                    continue
             rows = worker.rows(pending_only=True)
             active = sum(r["state"] in {"INGESTING", "SUBMITTING"} for r in rows)
             for row in rows:
+                if stream is not None and stream.cancelled:
+                    break
                 if row["state"] not in {"STAGED", "SUBMITTING"} or not eligible(row, "submit"):
                     continue
                 if row["state"] != "SUBMITTING" and active >= max_tasks:
@@ -110,24 +138,40 @@ def run_parallel(worker, items, deadline):
                 continue
 
             # Reserve and launch only available slots, respecting aggregate staged bytes.
-            candidates = [r for r in worker.rows(pending_only=True)
+            pending_rows = worker.rows(pending_only=True)
+            new_slots = max_tasks + 1 - len(pending_rows)
+            if stream is not None and not stream.has_batch_slot(pending_rows):
+                new_slots = 0
+            candidates = [r for r in pending_rows
                           if r["state"] in {"PREPARED", "TRANSFERRING"}
                           and r["asset_id"] not in worker._transfers_in_flight and eligible(r, "transfer")]
+            waiting_for_bytes = False
             while len(futures) < limit:
+                if stream is not None and stream.cancelled:
+                    break
                 row = candidates.pop(0) if candidates else None
                 if row is None:
-                    if not remaining:
+                    if not remaining or (stream is not None and new_slots <= 0):
                         break
-                    item = remaining[0]
+                    index = 0
+                    if stream is not None:
+                        free_bytes = worker.cloud.staging_limit_gib * 2**30 - worker.journal.live_bytes(worker.cloud.bucket)
+                        # Keep a large TIFF on disk; a later ready group can fit in the meantime.
+                        index = next((i for i, candidate in enumerate(remaining) if fits(candidate, free_bytes)), None)
+                        if index is None:
+                            waiting_for_bytes = True
+                            break
+                    item = remaining[index]
                     old = worker.journal.get(item.asset_id)
                     if (old is None or old["state"] == "LOCAL_RETRY") and worker.journal.live_bytes(worker.cloud.bucket) + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
                         if not futures and not active:
                             worker.logger.warning(worker.staging_cap_message(item))
                         break
-                    remaining.pop(0)
+                    remaining.pop(index)
                     row = worker.prepare(item)
                     if row["state"] not in {"PREPARED", "TRANSFERRING"}:
                         continue
+                    new_slots -= 1
                 remaining = [i for i in remaining if i.asset_id != row["asset_id"]]
                 if row["asset_id"] in worker._transfers_in_flight:
                     continue
@@ -148,6 +192,9 @@ def run_parallel(worker, items, deadline):
             pending = worker.rows(pending_only=True)
             if not remaining and (not pending or (worker.config.upload.completion_mode == "submit_and_continue"
                                                   and all(r["state"] == "INGESTING" for r in pending))):
+                if not closed:
+                    stream.wait(min(poll, 1))
+                    continue
                 break
             monitorable = any(r["state"] == "INGESTING" and r.get("operation") for r in pending)
             active_now = sum(r["state"] in {"INGESTING", "SUBMITTING"} for r in pending)
@@ -156,7 +203,14 @@ def run_parallel(worker, items, deadline):
                             attempts.get((r["asset_id"], "transfer" if r["state"] in {"PREPARED", "TRANSFERRING"} else "submit"), 0) < retries
                             for r in pending)
             if not monitorable and not retryable:
+                if waiting_for_bytes and not closed:
+                    stream.wait(min(poll, 1))
+                    continue
+                if waiting_for_bytes:
+                    worker.logger.warning(worker.staging_cap_message(remaining[0]))
                 worker.logger.warning("Cloud queue/cap requires review; pending or failed copies retained for Resume.")
                 break
             time.sleep(min(poll, 1))
+    if stream_error is not None:
+        raise stream_error
     return remaining
