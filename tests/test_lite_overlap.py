@@ -61,8 +61,8 @@ class OverlapTests(unittest.TestCase):
         with mock.patch.object(runner,'validate'),mock.patch.object(runner,'sync_and_cleanup'), \
              mock.patch.object(runner,'storage_problem',return_value=''), \
              mock.patch.object(runner,'cloud_rows',side_effect=lambda p:rows), \
-             mock.patch.object(runner,'verified_sources',side_effect=lambda p:dict(represented)), \
-             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p:(dict(represented),[])), \
+             mock.patch.object(runner,'verified_sources',side_effect=lambda p,g:dict(represented)), \
+             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p,g:(dict(represented),[])), \
              mock.patch.object(overlap,'reconcile',side_effect=reconcile), \
              mock.patch.object(runner.engine,'run_automation',side_effect=process) as execute:
             result=runner.run(self.project,threading.Event())
@@ -82,8 +82,8 @@ class OverlapTests(unittest.TestCase):
                 row['state']='VERIFIED';represented.update(batch['expected'])
         with mock.patch.object(runner,'validate'),mock.patch.object(runner,'sync_and_cleanup'), \
              mock.patch.object(runner,'cloud_rows',return_value=[row]), \
-             mock.patch.object(runner,'verified_sources',side_effect=lambda p:dict(represented)), \
-             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p:(dict(represented),[])), \
+             mock.patch.object(runner,'verified_sources',side_effect=lambda p,g:dict(represented)), \
+             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p,g:(dict(represented),[])), \
              mock.patch.object(overlap,'reconcile',side_effect=reconcile), \
              mock.patch.object(runner.engine,'run_automation') as execute:
             result=runner.run(self.project,threading.Event())
@@ -169,8 +169,8 @@ class OverlapTests(unittest.TestCase):
         with mock.patch.object(runner,'validate'),mock.patch.object(runner,'sync_and_cleanup'), \
              mock.patch.object(runner,'storage_problem',side_effect=['','Retained cap','']), \
              mock.patch.object(runner,'cloud_rows',side_effect=lambda p:rows), \
-             mock.patch.object(runner,'verified_sources',side_effect=lambda p:dict(represented)), \
-             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p:(dict(represented),[])), \
+             mock.patch.object(runner,'verified_sources',side_effect=lambda p,g:dict(represented)), \
+             mock.patch.object(runner,'verified_source_evidence',side_effect=lambda p,g:(dict(represented),[])), \
              mock.patch.object(overlap,'wait_for_room',side_effect=wait), \
              mock.patch.object(runner.engine,'run_automation',side_effect=process):
             result=runner.run(self.project,threading.Event())

@@ -92,6 +92,53 @@ def fake_granule(tile: str) -> SimpleNamespace:
 
 
 class AutomationTests(unittest.TestCase):
+    def test_lite_exact_tile_failed_download_or_changed_plan_cannot_enter_upload_repair(self):
+        from swotflow.processing import automation as engine
+        from swotflow.verification.pipeline import digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tile = "UTM34M"
+            base = base_config(root)
+            base["download"]["verified_downloads"] = True
+            base["automation"] = {"lite_expected_sources_sha256": digest({"one.nc": {}, "two.nc": {}})}
+            cfg = AutomationConfig(root, base, [tile], "2026-01-01", "2026-01-31",
+                                   include_upload=True, run_id="batch", run_dir=root/"run")
+            state = engine.ensure_run_state(cfg)
+            state.preflight_ok = True
+            result = AutomationStageResult("batch", tile, "download", "failed", message="Status code: 502",
+                                          retry_source_download=True, unverified_sources=["two.nc"])
+            with mock.patch.object(engine, "execute_download_result", return_value=result), \
+                 mock.patch.object(engine, "execute_command_result") as following, \
+                 mock.patch.object(engine, "execute_deferred_upload_repair_if_needed") as repair, \
+                 mock.patch("swotflow.verification.pipeline.catalogue_selection", return_value=("scan", {"one.nc": {}})):
+                engine._run_automation_normalized(cfg, preflight_state=state)
+                self.assertIn("Status code: 502", state.errors)
+                result.status = "success"
+                with self.assertRaisesRegex(ValueError, "differ from the saved Lite batch"):
+                    engine._run_automation_normalized(cfg, preflight_state=state)
+            following.assert_not_called()
+            repair.assert_not_called()
+
+    def test_unreadable_inputs_require_current_extractor_report_without_other_errors(self):
+        from swotflow.processing import automation as engine
+        from swotflow.processing import extract
+        import yaml
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "config.yaml"
+            errors = root / "extract.csv"
+            path.write_text(yaml.safe_dump({"extract":{"errors_csv":str(errors)}}), encoding="utf-8")
+            gdal = mock.Mock()
+            gdal.Open.side_effect = RuntimeError("not recognized as a supported file format")
+            with self.assertRaises(extract.SourceReadError) as raised:
+                extract.open_netcdf_root(root/"broken.nc", gdal)
+            errors.write_text(f"input_nc,error\nbroken.nc,SourceReadError: {raised.exception}\n", encoding="utf-8")
+            self.assertEqual(engine.unreadable_extraction_inputs(path, "Error rows: 1"), ["broken.nc"])
+            self.assertEqual(engine.unreadable_extraction_inputs(path, "worker launch failed"), [])
+            with errors.open("a", encoding="utf-8") as stream:
+                stream.write("other.nc,OSError: disk full\n")
+            self.assertEqual(engine.unreadable_extraction_inputs(path, "Error rows: 2"), [])
+
     def test_tile_config_scopes_stage_filters_without_changing_project_manifests(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

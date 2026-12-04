@@ -7,6 +7,7 @@ from swotflow.paths import APP_ROOT, script_command
 import csv
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -101,7 +102,22 @@ RETRYABLE_UPLOAD_STATUSES = {
 def is_retryable_download_message(message: str) -> bool:
     """Return True when a download/search message looks like a transient remote failure."""
     text = str(message or "").lower()
-    return any(marker in text for marker in RETRYABLE_DOWNLOAD_FAILURE_MARKERS)
+    if re.search(r"\b(?:401|403)\b", text) and re.search(r"unauthori[sz]ed|forbidden|http|status code", text):
+        return False
+    return any(marker in text for marker in RETRYABLE_DOWNLOAD_FAILURE_MARKERS) or source_transfer_error(text)
+
+
+def source_transfer_error(message: str) -> bool:
+    """Recognize remote transfer errors without treating filenames or local I/O errors as HTTP status."""
+    text = str(message).lower()
+    return bool(re.search(r"\b(?:http(?: error)?|status(?: code)?)\s*[:=]?\s*(?:404|408|410|429|5\d\d)\b"
+                          r"|\b(?:404|408|410|429|5\d\d)\s+(?:client|server) error\b", text)
+                or any(s in text for s in ("bad gateway", "gateway timeout", "read timed out",
+                                            "connection reset", "connection aborted", "connection timed out",
+                                            "connection refused", "connection broken", "read operation timed out",
+                                            "temporary failure in name resolution", "name resolution error",
+                                            "connect timeout", "temporarily unavailable",
+                                            "incompleteread", "remote end closed connection")))
 
 
 AUTOMATION_STAGES = [
@@ -184,6 +200,9 @@ class AutomationStageResult:
     period_end: str = ""
     cleanup_policy: str = ""
     cleanup_rule_version: int = 0
+    retry_source_download: bool = False
+    unverified_sources: list[str] = field(default_factory=list)
+    unreadable_sources: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1159,6 +1178,9 @@ def execute_download_result(
                 message=message,
                 config_path=str(tile_config_path),
                 log_path=str(log_path),
+                unverified_sources=[g.file_name for g in result.missing_granules],
+                retry_source_download=(status == "failed" and bool(result.missing_granules)
+                                       and all(source_transfer_error(error) for _, error in result.failures)),
             )
     except Exception as exc:
         with log_path.open("a", encoding="utf-8", newline="") as log_handle:
@@ -1182,6 +1204,7 @@ def execute_download_result(
             message=message,
             config_path=str(tile_config_path),
             log_path=str(log_path),
+            retry_source_download=is_retryable_download_message(str(exc)),
         )
 
 
@@ -1351,6 +1374,9 @@ def _stage_result_from_mapping(data: Mapping[str, Any]) -> AutomationStageResult
         deleted_bytes=_coerce_int(data.get("deleted_bytes")),
         cleanup_policy=str(data.get("cleanup_policy", "") or ""),
         cleanup_rule_version=_coerce_int(data.get("cleanup_rule_version")),
+        retry_source_download=data.get("retry_source_download") is True,
+        unverified_sources=list(data.get("unverified_sources") or []),
+        unreadable_sources=list(data.get("unreadable_sources") or []),
         period_start=str(data.get("period_start", "") or ""),
         period_end=str(data.get("period_end", "") or ""),
     )
@@ -1572,6 +1598,22 @@ def execute_final_verified_mosaic_cleanup_if_needed(
     return execute_cleanup_result(state, normalized.base_config, "ALL", "mosaic_cleanup")
 
 
+def unreadable_extraction_inputs(config_path: Path, tail: str) -> list[str]:
+    """Require the current worker's error count and a source-specific diagnosis for every row."""
+    count = re.search(r"^Error rows: ([1-9]\d*)\s*\Z", tail, re.MULTILINE)
+    if not count:
+        return []
+    try:
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        with Path(config["extract"]["errors_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        if len(rows) == int(count[1]) and all(row["error"].startswith("SourceReadError:") for row in rows):
+            return [Path(row["input_nc"]).name for row in rows]
+    except (OSError, KeyError, TypeError, csv.Error, yaml.YAMLError):
+        pass
+    return []
+
+
 def execute_command_result(
     state: AutomationRunState,
     tile: str,
@@ -1616,6 +1658,7 @@ def execute_command_result(
         message=message,
         config_path=str(tile_config_path),
         log_path=str(log_path),
+        unreadable_sources=unreadable_extraction_inputs(tile_config_path, tail) if stage == "extract" and return_code == 2 else [],
     )
 
 
@@ -1679,6 +1722,9 @@ def _run_automation_normalized(
     stop_event: Any = None,
 ) -> AutomationRunState:
     """Run automation with a normalized config while the caller owns power policy."""
+    if (normalized.base_config.get("automation", {}).get("lite_expected_sources_sha256")
+            and preflight_state is not None and not preflight_state.preflight_ok and not preflight_state.stage_results):
+        preflight_state = None  # The previous preflight failed before executing any stage.
     if normalized.process_by_year:
         from swotflow.processing.automation_years import run_yearly_automation
         return run_yearly_automation(normalized, preflight_state=preflight_state,
@@ -1703,6 +1749,13 @@ def _run_automation_normalized(
     resume_completed = completed_stage_keys(state)
     latest_results = latest_stage_results_by_key(state)
     verified_mode = bool(normalized.base_config.get("download", {}).get("verified_downloads", False))
+    frozen_selection = normalized.base_config.get("automation", {}).get("lite_expected_sources_sha256")
+
+    def check_lite_selection(selection) -> None:
+        if frozen_selection:
+            from swotflow.verification.pipeline import digest
+            if selection is None or digest(selection[1]) != frozen_selection:
+                raise ValueError("NASA inputs differ from the saved Lite batch. Review the catalogue plan before mosaicking or uploading.")
 
     def stages_for_current_run() -> list[str]:
         stages = ["download", "duplicates", "extract", "raw_cleanup", "mosaic", "extracted_cleanup"]
@@ -1734,6 +1787,10 @@ def _run_automation_normalized(
             except (OSError, ValueError, sqlite3.Error, yaml.YAMLError) as exc:
                 if progress_callback is not None:
                     progress_callback(tile, "resume", "warning", f"Revalidating upstream stages: {exc}")
+        if frozen_selection and "download" in verified_completed:
+            from swotflow.verification.pipeline import catalogue_selection
+            check_lite_selection(catalogue_selection(project_manifest_path(tile_config, "download", "manifest_csv").parent,
+                                                     tile_config["download"], tile_config["mosaic"]["selection_scan_id"]))
         write_tile_config(tile_config, tile_config_path)
         tile_failed = False
         for stage in stages_for_current_run():
@@ -1793,6 +1850,7 @@ def _run_automation_normalized(
                 from swotflow.verification.pipeline import catalogue_selection
                 selection = catalogue_selection(project_manifest_path(tile_config, "download", "manifest_csv").parent,
                                                 tile_config.get("download", {}))
+                check_lite_selection(selection)
                 if selection is not None:
                     tile_config.setdefault("mosaic", {})["selection_scan_id"] = selection[0]
                     write_tile_config(tile_config, tile_config_path)
@@ -1884,6 +1942,15 @@ def _run_automation_normalized(
                 stop_after_failure = True
                 break
 
+    if frozen_selection:
+        # A failed input stage must never enter the annual engine's upload repair path.
+        for stage in ("download", "extract"):
+            result = latest_results.get((normalized.utm_tiles[0], stage))
+            if result and result.status == "failed":
+                state.errors.append(result.message)
+                state.finished_at = now_text()
+                write_run_state(state)
+                return state
     execute_deferred_upload_repair_if_needed(
         state, normalized, gdal_python, progress_callback=progress_callback, stop_event=stop_event)
 

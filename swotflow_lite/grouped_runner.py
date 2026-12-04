@@ -16,10 +16,8 @@ import yaml
 from swotflow.processing import automation as engine
 from swotflow.processing.mosaic import parse_config as mosaic_config
 from swotflow.processing.automation_years import storage_reserve_failure
-from swotflow.verification.pipeline import (VerificationStore, catalogue_selection, artifact_current,
-    settings_key, active_proofs)
+from swotflow.verification.pipeline import VerificationStore, catalogue_selection, verified_group_artifacts
 from swotflow.verification.resume import verified_resume_stages
-from swotflow.verification.retention import source_proof_matches
 from swotflow.verification.download import assert_project_not_reset
 from swotflow.verification.file_cache import CleanupHashCache
 from swotflow_lite.grouping import HEMISPHERE, batch_tiles, input_groups
@@ -61,26 +59,8 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
     expected = {frozenset(sources): sources for sources in input_groups(batch['expected'], mo.grouping_mode).values()}
     if not expected:
         raise ValueError('A grouped processing batch must contain expected original inputs.')
-    covered = set()
-    local = {}
-    active = None
-    artifacts=store.artifacts()
-    for proof in artifacts.values():
-        sources = proof.get('sources', {})
-        membership = frozenset(sources)
-        if (proof.get('stage') != 'mosaic' or Path(proof['path']).parent != mo.output_folder.resolve()
-                or proof.get('settings') != settings_key('mosaic', mo) or expected.get(membership) != sources):
-            continue
-        if any(not artifacts.get(p) or artifacts[p]['sha256'] != h for p,h in proof['inputs'].items()):
-            continue
-        if artifact_current(proof,hash_cache=hash_cache):
-            local[Path(proof["path"])] = (proof["sha256"], sources)
-            covered.add(membership)
-        elif not Path(proof['path']).exists():
-            if active is None:
-                active = active_proofs(store, config.get('destination_parent',''), include_ingestion=True)
-            if source_proof_matches(proof, active):
-                covered.add(membership)
+    covered, local = verified_group_artifacts(mo, store, expected, config.get('destination_parent', ''),
+                                              hash_cache=hash_cache)
     if covered != set(expected):
         raise ValueError('Grouped mosaic coverage is incomplete or changed. Expected full date/pass source membership; retain files for Resume.')
     return local

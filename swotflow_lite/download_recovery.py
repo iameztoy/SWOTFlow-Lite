@@ -1,0 +1,41 @@
+"""Schedule one catch-up pass for incomplete NASA downloads within a Lite run."""
+from collections.abc import Iterator
+
+
+def batch_attempts(batches: list[dict]) -> Iterator[tuple[int, dict, bool]]:
+    """Keep normal batch order. Retry each deferred window at most once per invocation."""
+    deferred = []
+    for number, batch in enumerate(batches, 1):
+        yield number, batch, False
+        if batch["state"] == "download_pending":
+            deferred.append((number, batch))
+    for number, batch in deferred:
+        if batch["state"] == "download_pending":
+            yield number, batch, True
+
+
+def pending_source(state, batch: dict, retry: bool) -> tuple[str, str] | None:
+    """Use the current download receipt. Annual accounting can also report its consequences."""
+    if state.stopped or not state.preflight_ok:
+        return None
+    for result in reversed(getattr(state, "stage_results", ())):
+        if result.stage in {"year_gate", "reconciliation"}:
+            continue
+        if result.status != "failed":
+            return None
+        if result.stage == "extract" and result.unreadable_sources:
+            if not batch["expected"].keys() >= set(result.unreadable_sources):
+                return None
+            batch["unverified_sources"] = list(result.unreadable_sources)
+            return "source_read_pending", ("Could not read the required data from the listed inputs. "
+                    f"Keeping the batch for review and Resume. {result.message}")
+        if result.stage != "download" or not result.retry_source_download:
+            return None
+        names = result.unverified_sources
+        if not batch["expected"].keys() >= set(names):
+            return None  # A changed selection needs review against the saved plan.
+        batch["unverified_sources"] = list(names)
+        next_step = ("Still pending. Start / Resume retries this window." if retry else
+                     "Continuing other batches; this window is queued for one catch-up attempt.")
+        return "download_pending", f"{next_step} {result.message}"
+    return None

@@ -93,7 +93,7 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
                 state = "verification_stale"
             else:
                 state = "complete"
-        elif "attention" in states:
+        elif states & {"attention", "download_pending", "source_read_pending"}:
             state = "attention"
         elif states & {"paused", "storage_pause"}:
             state = "paused"

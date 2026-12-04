@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.12.0 — setup and workflow
+# SWOTFlow Lite v0.12.1 — setup and workflow
 
 ### Recover staging after an interrupted automatic run
 

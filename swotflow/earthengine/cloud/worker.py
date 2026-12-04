@@ -41,6 +41,9 @@ class CloudUploader(EarthEngineUIUploader):
         self._initial_reconcile_done = False
         self._journal_asset_ids = set()
         self._counted_ids = {}
+        self._membership = None
+        self._inventory_source_owners = {}
+        self._cleanup_retries = {}
         self.prepared_files = None
 
     def collect_input_files(self):
@@ -65,6 +68,11 @@ class CloudUploader(EarthEngineUIUploader):
         self.ee_existing_asset_ids = {r.asset_id for r in records if r.asset_type in {"IMAGE", ""}}
         self.ee_inventory_synced = True
         self.ee_operations_by_asset = self.list_earth_engine_operations(self.ee_client)
+        self._inventory_source_owners.clear()
+        for asset_id, asset in getattr(self, "_verified_inventory", {}).items():
+            fingerprint = asset.get("properties", {}).get("swotflow_sources_sha256")
+            if fingerprint:
+                self._inventory_source_owners.setdefault(fingerprint, set()).add(asset_id)
         self.reconcile_unconfirmed_report_rows()
         rows = self.rows()
         self._journal_asset_ids = {row["asset_id"] for row in rows}
@@ -84,6 +92,13 @@ class CloudUploader(EarthEngineUIUploader):
 
     def rows(self, pending_only=False):
         return self.journal.rows(self.config.destination_parent, PENDING if pending_only else None)
+
+    def check_membership(self, asset, sources, path, proof=None):
+        if self.config.lite_project:
+            if self._membership is None:
+                from swotflow_lite.cloud_membership import CloudMembership
+                self._membership = CloudMembership(self)
+            self._membership.check(asset, sources, path, proof)
 
     def index_counted_name(self, asset: str) -> None:
         """Retain counted aliases so a changed count cannot start a second ingestion."""
@@ -132,6 +147,8 @@ class CloudUploader(EarthEngineUIUploader):
             self.store.record_ingestion({**row["receipt"], "phase": "rejected",
                                          "rejected_at": utc(), "reason": row.get("error", "")})
         self.journal.put(row)
+        if self._membership is not None:
+            self._membership.remember(row)
         self._journal_asset_ids.add(row["asset_id"])
         self.index_counted_name(row["asset_id"])
         status = {"VERIFIED": "EE_VERIFIED_EXISTS", "FAILED": "ERROR", "BLOCKED": "ERROR",
@@ -150,6 +167,7 @@ class CloudUploader(EarthEngineUIUploader):
         proof = self.store.artifact(item.local_file)
         if not proof or proof.get("stage") != "mosaic" or not artifact_current(proof):
             raise ValueError("Missing or changed verified mosaic: " + item.local_file.name)
+        self.check_membership(item.asset_id, proof["sources"], item.local_file, proof)
         if self.prepared_files is not None and self.prepared_files.get(item.local_file) != (proof["sha256"], proof["sources"]):
             raise ValueError("The mosaic changed after its batch was prepared. Review before uploading.")
         if proof.get("grid", {}).get("bands") != 2:
@@ -207,6 +225,7 @@ class CloudUploader(EarthEngineUIUploader):
         return row
 
     def validate_asset(self, row, asset):
+        self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"])
         expected = row["manifest"]
         if asset.get("id", asset.get("name")) != row["asset_id"]:
             raise ValueError("EE returned a different asset identity.")
@@ -262,6 +281,18 @@ class CloudUploader(EarthEngineUIUploader):
                 self.logger.warning("Cloud reconciliation deferred for %s (%s).", row["asset_id"], type(exc).__name__)
         if selected_rows is None:
             self._initial_reconcile_done = True
+            self.retry_verified_cleanup()
+
+    def retry_verified_cleanup(self, *, finish=False):
+        """Retry only this worker's failed staging deletes, with bounded backoff."""
+        for asset, (failures, due) in list(self._cleanup_retries.items()):
+            if failures >= 3 or (not finish and time.monotonic() < due):
+                continue
+            row = self.journal.get(asset)
+            if row and row["state"] == "VERIFIED" and not row.get("deleted_at"):
+                self.cleanup(row)
+            else:
+                self._cleanup_retries.pop(asset, None)
 
     def cleanup(self, row):
         if not self.cloud.delete_after_verification or row.get("deleted_at") or row["state"] != "VERIFIED":
@@ -279,10 +310,13 @@ class CloudUploader(EarthEngineUIUploader):
             self.transport.delete(row)
             row.update(deleted_at=utc(), cleanup_error="")
             self.save(row)
+            self._cleanup_retries.pop(row["asset_id"], None)
         except Exception as exc:
             # Cloud cleanup failure must not turn verified ingestion into a failed upload.
             row["cleanup_error"] = f"Staging cleanup deferred ({type(exc).__name__}); check permissions/retention and retry sync."
             self.save(row)
+            failures = self._cleanup_retries.get(row["asset_id"], (0, 0))[0] + 1
+            self._cleanup_retries[row["asset_id"]] = (failures, time.monotonic() + 30 * failures)
             self.logger.warning("%s: %s", row["asset_id"], row["cleanup_error"])
 
     def prepare_transfer(self, row):
@@ -301,6 +335,7 @@ class CloudUploader(EarthEngineUIUploader):
         proof = self.store.artifact(Path(row["local_file"]))
         if not proof or proof["sha256"] != row["sha256"] or not artifact_current(proof):
             raise ValueError("Retained local mosaic changed; transfer cannot resume.")
+        self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"], proof)
         row["state"] = "TRANSFERRING"; self.save(row)
 
     def advance(self, row):
@@ -319,6 +354,7 @@ class CloudUploader(EarthEngineUIUploader):
             generation = self.transport.upload(row, Path(row["local_file"]), self.secrets, progress)
             row.update(generation=generation, state="STAGED", staged_at=utc(), error=""); self.save(row)
         if row["state"] in {"STAGED", "SUBMITTING"}:
+            self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"])
             obj = self.transport.object(row)
             if obj is None:
                 from swotflow.earthengine.cloud.recovery import release_staging
@@ -456,6 +492,7 @@ class CloudUploader(EarthEngineUIUploader):
     def finish_queue(self, remaining):
         """Use the same terminal accounting for serial and concurrent transfers."""
         self.reconcile()
+        self.retry_verified_cleanup(finish=True)
         self.sync_earth_engine_inventory()
         rows = self.rows()
         scoped_rows = [r for r in rows if r["state"] != "LOCAL_RETRY" or self.prepared_files is None

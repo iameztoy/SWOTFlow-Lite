@@ -150,9 +150,67 @@ class GroupingTests(unittest.TestCase):
             'sources':{name('UTM36N'):self.checksum},'settings':settings_key('mosaic',mo)}
         with mock.patch.object(grouped,'mosaic_config',return_value=mo), \
              mock.patch.object(grouped.VerificationStore,'artifacts',return_value={proof['path']:proof}), \
-             mock.patch.object(grouped,'artifact_current',return_value=True):
+             mock.patch('swotflow.verification.pipeline.artifact_current',return_value=True):
             with self.assertRaisesRegex(ValueError,'coverage is incomplete'):
                 grouped.verify_group_outputs(config,self.batch,self.project.root)
+
+    def test_absent_extraction_is_caught_before_any_partial_mosaic_is_written(self):
+        from swotflow.processing.mosaic import MosaicConfig, build_mosaic_plan
+        from swotflow.verification.pipeline import VerificationStore, file_hash, settings_key
+        inputs, output = self.root.resolve() / "inputs", self.root.resolve() / "outputs"
+        inputs.mkdir()
+        output.mkdir()
+        first, missing = self.batch["expected"]
+        extracted = inputs / Path(first).with_suffix(".tif")
+        extracted.write_bytes(b"extracted")
+        config = MosaicConfig(inputs, output, grouping_mode=g.HEMISPHERE,
+                              manifest_csv=self.root/"logs"/"mosaic_manifest.csv",
+                              expected_sources=self.batch["expected"], verified_workflow=True)
+        store = VerificationStore(config.manifest_csv.parent)
+        proof = {"stage": "extract", "path": str(extracted), "sources": {first: self.checksum},
+                 "sha256": file_hash(extracted), "size": extracted.stat().st_size}
+        with store.connection(True) as db:
+            db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES(?,?,?,?)",
+                       (str(extracted), "extract", "now", json.dumps(proof)))
+        with self.assertRaisesRegex(ValueError, missing):
+            build_mosaic_plan(config)
+        self.assertEqual(list(output.iterdir()), [])
+        # A previous complete, byte-verified mosaic permits genuine cleanup/resume.
+        completed = output/"already-complete.tif"
+        completed.write_bytes(b"complete")
+        evidence = {"stage":"mosaic", "path":str(completed), "sources":self.batch["expected"],
+                    "inputs":{str(extracted):proof["sha256"]}, "settings":settings_key("mosaic", config),
+                    "sha256":file_hash(completed), "size":completed.stat().st_size}
+        second = inputs / Path(missing).with_suffix(".tif")
+        other = dict(proof, path=str(second), sources={missing:self.checksum}, sha256="prior-extracted-hash")
+        evidence["inputs"][str(second)] = other["sha256"]
+        with store.connection(True) as db:
+            for record in (other, evidence):
+                db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES(?,?,?,?)",
+                           (record["path"], record["stage"], "now", json.dumps(record)))
+        self.assertEqual(build_mosaic_plan(config).groups, [])
+        completed.write_bytes(b"changed!")
+        with self.assertRaisesRegex(ValueError, missing):
+            build_mosaic_plan(config)
+
+    def test_statistics_and_resume_require_one_whole_mosaic_per_group(self):
+        from swotflow_lite import overlap, statistics
+        from swotflow_lite.project import write_json
+        plan = self.plan()
+        path = self.project.root/"00_logs"/"lite_plan.json"
+        self.batch["state"] = "ee_verified"
+        write_json(path, plan)
+        rows = [dict(state="VERIFIED", asset_id=f"asset{i}", operation=f"op{i}",
+                     receipt={"sources":{n:c}}) for i,(n,c) in enumerate(self.batch["expected"].items())]
+        with mock.patch.object(runner,"cloud_rows",return_value=rows), mock.patch.object(statistics,"cloud_rows",return_value=rows):
+            represented, conflicts = runner.verified_source_evidence(self.project, g.PlannedGroups(plan))
+            self.assertEqual((len(represented),len(conflicts)),(0,2))
+            data = statistics.snapshot(self.project)
+            self.assertEqual(data["metrics"]["Lite originals represented in last verified EE assets"], "0")
+        active = [dict(row, state="INGESTING") for row in rows]
+        self.assertFalse(overlap.submitted(self.batch, {}, active))
+        active[0]["receipt"] = {"sources":self.batch["expected"]}
+        self.assertTrue(overlap.submitted(self.batch, {}, active[:1]))
 
     def run_fake(self, *, automatic=False, failure='', stop=None, reusable=None):
         events=[];stop=stop or threading.Event()
@@ -182,6 +240,12 @@ class GroupingTests(unittest.TestCase):
         state,events,_=self.run_fake(automatic=True,failure='mosaic')
         self.assertTrue(state.errors)
         self.assertFalse(any(s in {'extracted_cleanup','upload','mosaic_cleanup'} for s,_ in events))
+
+    def test_failed_download_never_starts_extraction_mosaic_cleanup_or_upload(self):
+        state,events,repairs=self.run_fake(automatic=True,failure="download")
+        self.assertTrue(state.errors)
+        self.assertEqual(events,[("download","UTM36N")])
+        self.assertEqual(repairs,0)
 
     def test_prepare_to_automatic_resume_reuses_local_prefix(self):
         self.run_fake()

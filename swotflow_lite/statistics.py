@@ -6,7 +6,7 @@ from swotflow.project.insights import collect_project_insights
 from swotflow_lite.overlap import enabled, covered_by_task, submitted_sources
 from swotflow_lite.runner import verified_source_evidence, batch_verified, cloud_rows
 from swotflow_lite.statistics_details import collect_details
-from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups
+from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups, project_groups
 
 
 def collection_lineage(project: object) -> dict:
@@ -67,15 +67,17 @@ def snapshot(project: object) -> dict:
     metrics = dict(insights.metrics)
     path = project.root/"00_logs/lite_plan.json"
     plan = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    represented, conflicts = verified_source_evidence(project)
+    groups = project_groups(project, plan)
+    represented, conflicts = verified_source_evidence(project, groups)
     lineage = collection_lineage(project)
     # A newer inventory can invalidate a previously VERIFIED queue receipt.
     if lineage["status"] == "current":
         observed = lineage.get("observed_sources", {})
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
     cloud = cloud_rows(project)
-    submitted = submitted_sources(cloud)
+    submitted = submitted_sources(cloud, groups)
     rows = []
+    download_gaps = []
     for position, batch in enumerate(plan.get("batches", []), 1):
         count = sum(represented.get(k) == v for k,v in batch["expected"].items())
         state = "ee_verified" if batch_verified(batch, represented) else batch["state"]
@@ -83,6 +85,11 @@ def snapshot(project: object) -> dict:
             state = "ee_pending"
         if state == "ee_verified" and count != len(batch["expected"]):
             state = "ee_pending"
+        if state in {"download_pending", "source_read_pending"}:
+            download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
+                                  "end": batch["end"], "batch": batch["id"], "state": state}
+                                 for name in batch.get("unverified_sources", [])
+                                 if name in batch["expected"] and represented.get(name) != batch["expected"][name])
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),
                      "mosaics":batch.get("groups",0), "source_gib":round(batch.get("source_bytes",0)/2**30,3), "id": batch["id"], "tile": batch["tile"], "start": batch["start"], "end": batch["end"],
                      "source_tiles":batch_tiles(batch), "grouping":batch.get('grouping_mode',EXACT),
@@ -90,6 +97,9 @@ def snapshot(project: object) -> dict:
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),
+               "Lite batches awaiting NASA download recovery":str(sum(b["state"] == "download_pending" for b in rows)),
+               "Lite named files awaiting NASA download recovery":str(sum(r["state"] == "download_pending" for r in download_gaps)),
+               "Lite named inputs awaiting extraction review":str(sum(r["state"] == "source_read_pending" for r in download_gaps)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":str(plan.get('pipeline',{}).get('state','sequential')),
@@ -123,6 +133,7 @@ def snapshot(project: object) -> dict:
                "EE inventory checked at":lineage.get("checked_at", "") or "Not checked", **metrics}
     details["tables"]["metrics"] = [{"metric":k,"value":v} for k,v in metrics.items()]
     details["tables"]["batches"] = rows
+    details["tables"]["download_gaps"] = download_gaps
     zone_rows = []
     if project.config['mosaic'].get('grouping_mode') == HEMISPHERE:
         for token, members in scope_groups(project.config).items():

@@ -88,6 +88,78 @@ class SchedulerTests(unittest.TestCase):
     def test_exact_tile_pipeline_has_one_local_lookahead(self):
         self.exercise(EXACT)
 
+    def exercise_download_recovery(self, look_ahead):
+        from swotflow_lite import statistics
+        self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead)
+        batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
+        first, healthy, last = (b["id"] for b in batches)
+        self.save_plan(batches)
+        attempts, published, rows = [], [], []
+        def prepare(project, batch, folder, automatic, stop, progress):
+            key = batch["id"]
+            attempts.append(key)
+            state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(project.root, project.config,
+                [batch["tile"]], batch["start"], batch["end"], run_id=key, run_dir=folder))
+            state.preflight_ok = True
+            fails = attempts.count(key) <= {first: 2, healthy: 0, last: 1}[key]
+            result = runner.engine.AutomationStageResult(key, batch["tile"], "download", "failed" if fails else "success",
+                message="Status code: 502" if fails else "", retry_source_download=fails,
+                unverified_sources=list(batch["expected"]) if fails else [])
+            if fails:
+                state.errors = [result.message]
+            runner.engine.append_stage_result(state, result)
+            return state
+        def send(project, batch, files, progress):
+            published.append(batch["id"])
+            rows.append(dict(asset_id=batch["id"], collection=self.config["destination_parent"], state="VERIFIED",
+                             receipt={"sources": batch["expected"]}))
+            return runner.engine.AutomationStageResult(batch["id"], batch["tile"], "upload", "success")
+        with ExitStack() as stack:
+            for module, attribute, replacement in [
+                (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                (runner, "storage_problem", lambda *_: ""), (runner, "execute_batch", prepare),
+                (runner, "cloud_rows", lambda p: rows), (overlap, "reconcile", mock.Mock()),
+                (lookahead, "files_for_batch", lambda p, b, d: {d/"prepared.tif": ("fixture", b["expected"])}),
+                (lookahead, "publish", send),
+                (statistics, "collect_project_insights", mock.Mock(return_value=SimpleNamespace(metrics={})))]:
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            plan = runner.run(self.project, threading.Event())
+            complete = "ee_verified" if look_ahead else "locally_ready"
+            self.assertEqual(attempts, [first, healthy, last, first, last])
+            self.assertEqual([b["state"] for b in plan["batches"]], ["download_pending", complete, complete])
+            self.assertEqual(published, [healthy, last] if look_ahead else [])
+            stats = statistics.snapshot(self.project)
+            self.assertEqual([r["filename"] for r in stats["tables"]["download_gaps"]], list(batches[0]["expected"]))
+            self.assertFalse(stats["complete"])
+            runner.run(self.project, threading.Event())
+            runner.run(self.project, threading.Event())
+            self.assertEqual(attempts, [first, healthy, last, first, last, first])
+            self.assertEqual(published, [healthy, last, first] if look_ahead else [])
+            self.assertEqual(statistics.snapshot(self.project)["tables"]["download_gaps"], [])
+
+    def test_lookahead_recovers_after_healthy_batches_and_resumes_only_outstanding(self):
+        self.exercise_download_recovery(True)
+
+    def test_prepare_only_recovers_after_healthy_batches_without_cloud(self):
+        self.exercise_download_recovery(False)
+
+    def test_read_failure_retains_source_without_redownloading_same_bytes_in_a_loop(self):
+        from swotflow_lite.download_recovery import batch_attempts, pending_source
+        bad, healthy = self.batch(), self.batch(day="2023-09-21")
+        result = runner.engine.AutomationStageResult("r", bad["tile"], "extract", "failed",
+            unreadable_sources=list(bad["expected"]))
+        state = SimpleNamespace(stopped=False, preflight_ok=True, stage_results=[result])
+        attempts = []
+        for _, batch, retry in batch_attempts([bad, healthy]):
+            attempts.append(batch["id"])
+            if batch is bad:
+                batch["state"], batch["detail"] = pending_source(state, batch, retry)
+        self.assertEqual(attempts, [bad["id"], healthy["id"]])
+        self.assertEqual(bad["state"], "source_read_pending")
+        self.assertEqual(bad["unverified_sources"], list(bad["expected"]))
+        result.stage = "upload"
+        self.assertIsNone(pending_source(state, bad, False))
+
     def test_prior_version_plan_and_default_keep_original_behavior(self):
         self.assertFalse(LITE_DEFAULTS["prepare_one_ahead"])
         self.assertNotIn("prepare_one_ahead", self.config["lite"])

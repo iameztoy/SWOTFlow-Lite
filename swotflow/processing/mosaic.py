@@ -156,6 +156,7 @@ class MosaicConfig:
     acquisition_start_date: str = ""
     acquisition_end_date: str = ""
     compression: str = "none"
+    destination_parent: str = ""
 
 
 @dataclass
@@ -263,6 +264,7 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> MosaicConfig:
         workers=normalize_workers(mosaic_data.get("workers", 1)),
         utm_tiles=normalize_utm_tiles(mosaic_data.get("utm_tiles", [])),
         require_all_inputs=bool(data.get("download", {}).get("verified_downloads", False)),
+        destination_parent=str(data.get("destination_parent", "")),
         verified_workflow=bool(data.get("download", {}).get("verified_downloads", False)),
         base_dir=base_dir,
         acquisition_start_date=acquisition_start,
@@ -389,6 +391,17 @@ def descriptor_for_common_crs(fields: Dict[str, str], coordinate_system: str) ->
     return descriptor_for_coordinate_system(fields, coordinate_system)
 
 
+def expected_mosaic_groups(expected: dict, config: MosaicConfig) -> dict:
+    """Group all preferred originals, including ones whose extraction is absent."""
+    result = {}
+    for name, checksum in expected.items():
+        parsed = parse_swot_l2_hr_raster_metadata(name)
+        if not parsed:
+            raise ValueError("Unrecognised original: " + name)
+        result.setdefault(group_key(parsed, config), {})[name] = checksum
+    return result
+
+
 def build_mosaic_plan(config: MosaicConfig) -> MosaicPlan:
     """Scan inputs, parse SWOT names, and create grouped mosaic outputs."""
     grouped: Dict[MosaicGroupKey, List[MosaicSource]] = {}
@@ -449,6 +462,22 @@ def build_mosaic_plan(config: MosaicConfig) -> MosaicPlan:
                 if not proof or not config.expected_sources[wanted] or proof["sources"].get(wanted) != config.expected_sources[wanted]:
                     raise ValueError("Extraction does not match selected NASA checksum: " + wanted)
             grouped.setdefault(group_key(chosen.metadata, config), []).append(chosen)
+
+    if config.expected_sources is not None:
+        from swotflow.verification.pipeline import verified_group_artifacts
+        incomplete = {}
+        missing = {}
+        for key, expected in expected_mosaic_groups(config.expected_sources, config).items():
+            names = {product_name(source.path) for source in grouped.get(key, [])}
+            if absent := expected.keys() - names:
+                incomplete[frozenset(expected)] = expected
+                missing[key] = (frozenset(expected), min(absent))
+        if incomplete:
+            covered, _ = verified_group_artifacts(config, store, incomplete, config.destination_parent)
+            for key, (membership, filename) in missing.items():
+                if membership not in covered:
+                    raise ValueError("Incomplete extracted mosaic group. Missing preferred NASA input: " + filename)
+                grouped.pop(key, None)  # Its complete verified output already covers this group.
 
     groups = []
     manifest = read_mosaic_manifest(config.manifest_csv)

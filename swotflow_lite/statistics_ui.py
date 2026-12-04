@@ -16,7 +16,7 @@ GROUPS = {
     "Overview": {"metrics":"All totals", "stage_status_counts":"Stage outcomes"},
     "Tiles and dates": {"tiles":"Finished and pending tiles", "years":"Entire period by tile/year", "batches":"Processing batches", "zones":"Zone / hemisphere coverage",
                         "upload_qa_tile_rows":"Pipeline records by tile", "tile_counts":"Download/extraction records by tile", "date_counts":"Records by acquisition date"},
-    "Files and lineage": {"preferred_inputs":"Preferred NASA inputs in plan", "download_manifest":"Every recorded download", "extract_manifest":"Every recorded extraction", "mosaic_lineage_rows":"Source-to-mosaic lineage"},
+    "Files and lineage": {"preferred_inputs":"Preferred NASA inputs in plan", "download_gaps":"NASA inputs awaiting recovery", "download_manifest":"Every recorded download", "extract_manifest":"Every recorded extraction", "mosaic_lineage_rows":"Source-to-mosaic lineage"},
     "Processing versions": {"processing_level_counts":"Versions across stages", "processing_level_tile_counts":"Versions by tile", "product_version_audit_rows":"Version findings"},
     "Mosaics": {"mosaic_manifest":"Every recorded mosaic", "mosaic_output_grid_counts":"Mosaics by output grid", "mosaic_source_tile_counts":"Mosaics by source tile", "mosaic_exclusion_rows":"Excluded source files"},
     "Uploads": {"cloud":"Cloud transfers, ingestions and cleanup", "upload_status_counts":"Upload outcomes", "uploaded_tile_counts":"Verified assets by source tile", "uploaded_date_counts":"Verified assets by date", "uploaded_processing_level_counts":"Source versions in EE assets", "uploaded_grid_counts":"EE output grids", "upload_error_counts":"Upload errors", "ready_not_uploaded_rows":"Ready mosaics awaiting upload", "collection_unknown":"Untracked collection assets", "collection_conflicts":"Duplicate memberships"},
@@ -27,6 +27,7 @@ GROUPS = {
 }
 
 DEFAULT_NOTES = {
+    "download_gaps":"Named originals from the latest deferred download or source-read checkpoint. A catalogue request failure can leave a pending batch with no individual filenames identified yet.",
     "zones":"Complete means all preferred NASA inputs in the selected scope are represented in verified EE assets, not continuous valid pixels. No available acquisitions differs from missing or failed processing.",
     "tiles":"Completion requires every preferred available input across the full selected period. A successful empty catalogue search is not a download failure or proof of continuous spatial coverage.",
     "years":"Each year records expected preferred NASA inputs, verified inputs and pending processing. No available acquisitions means a successful catalogue search returned none; spatial NoData is a separate question.",

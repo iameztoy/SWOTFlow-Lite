@@ -482,6 +482,7 @@ class AppConfig:
     acquisition_start_date: str = ""
     acquisition_end_date: str = ""
     cloud: CloudConfig = field(default_factory=CloudConfig)
+    lite_project: bool = False
 
 
 @dataclass
@@ -1077,6 +1078,7 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> AppConfig:
         ),
         base_dir=base_dir,
         verified_workflow=bool(data.get("download", {}).get("verified_downloads", False)),
+        lite_project=data.get("lite", {}).get("schema_version") == 1,
         acquisition_start_date=acquisition_start,
         acquisition_end_date=acquisition_end,
         cloud=CloudConfig.from_dict(data.get("cloud_upload", {})),

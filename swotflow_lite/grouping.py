@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata
-from swotflow.processing.mosaic import utm_zone_hemisphere_token, MosaicConfig, group_key
+from swotflow.processing.mosaic import utm_zone_hemisphere_token, MosaicConfig, expected_mosaic_groups, group_key
 
 EXACT = "utm_zone"
 HEMISPHERE = "utm_zone_hemisphere"
@@ -63,13 +64,7 @@ def tile_inputs(batch: dict, tile: str) -> dict:
 def input_groups(expected: dict, mode: str = HEMISPHERE) -> dict:
     """Partition exact original checksums using the actual mosaic engine's key."""
     config = MosaicConfig(Path('.'), Path('.'), grouping_mode=mode)
-    result = {}
-    for name, proof in expected.items():
-        parsed = parse_swot_l2_hr_raster_metadata(name)
-        if not parsed:
-            raise ValueError("Unrecognised original: " + name)
-        result.setdefault(group_key(parsed, config), {})[name] = proof
-    return result
+    return expected_mosaic_groups(expected, config)
 
 
 def protect_started_groups(old: dict, batches: list[dict]) -> None:
@@ -84,3 +79,58 @@ def protect_started_groups(old: dict, batches: list[dict]) -> None:
             raise ValueError(f"Already-started mosaic membership changed: {key.coordinate_system}, {key.start_date}, pass {key.pass_id}. "
                              "Keep its original source scope or use a separate project/collection for a reviewed replacement. "
                              "Existing mosaics and plan were not replaced.")
+
+
+@lru_cache(maxsize=16384)
+def source_group_key(name, mode):
+    parsed = parse_swot_l2_hr_raster_metadata(name)
+    if not parsed:
+        raise ValueError("Unrecognised original: " + name)
+    return group_key(parsed, MosaicConfig(Path("."), Path("."), grouping_mode=mode))
+
+
+class PlannedGroups:
+    """Index whole mosaic memberships once per saved catalogue decision."""
+
+    def __init__(self, plan):
+        self.by_key = {}
+        self.by_name = {}
+        self.mode = EXACT
+        self.scope = plan.get("scope", {})
+        self.tiles = set(self.scope.get("tiles", []))
+        for batch in plan.get("batches", []):
+            self.mode = batch.get("grouping_mode", EXACT)
+            for key, sources in input_groups(batch["expected"], self.mode).items():
+                complete = self.by_key.setdefault(key, {})
+                complete.update(sources)
+                for name in sources:
+                    self.by_name[name] = complete
+
+    def matches(self, sources):
+        """Return None outside the current plan, including historical date updates."""
+        if not sources:
+            return False
+        first = next(iter(sources))
+        expected = self.by_name.get(first)
+        if expected is None:
+            key = source_group_key(first, self.mode)
+            expected = self.by_key.get(key)
+            if expected is None:
+                if (self.scope.get("start", "9999").replace("-", "") <= key.start_date <=
+                        self.scope.get("end", "").replace("-", "")
+                        and source_tile(first) in self.tiles):
+                    return False
+                return False if any(name in self.by_name for name in sources) else None
+        return expected == sources
+
+
+def project_groups(project, plan):
+    """Execution checkpoints change frequently; the catalogue decision stays fixed."""
+    generation = plan.get("planned_at")
+    previous = getattr(project, "_lite_catalogue_groups", None)
+    if generation and previous and previous[0] == generation:
+        return previous[1]
+    groups = PlannedGroups(plan)
+    if generation:
+        project._lite_catalogue_groups = (generation, groups)
+    return groups

@@ -22,12 +22,18 @@ def completion_mode(config: dict) -> str:
 
 def submitted(batch: dict, represented: dict, rows: list[dict]) -> bool:
     """Skip replay only when every exact source is verified or has a saved EE task."""
-    return covered_by_task(batch, represented, submitted_sources(rows))
+    from swotflow_lite.grouping import PlannedGroups
+    relevant = [row for row in rows if row["state"] == "INGESTING" and
+                not batch["expected"].keys().isdisjoint(row["receipt"]["sources"])]
+    if not relevant:
+        return covered_by_task(batch, represented, {})
+    return covered_by_task(batch, represented, submitted_sources(relevant, PlannedGroups({"batches": [batch]})))
 
 
-def submitted_sources(rows: list[dict]) -> dict:
+def submitted_sources(rows: list[dict], groups=None) -> dict:
     """Index active collection receipts once when reconciling an entire plan."""
     return {name: checksum for row in rows if row["state"] == "INGESTING" and row.get("operation")
+            and (groups is None or groups.matches(row["receipt"]["sources"]) is not False)
             for name, checksum in row["receipt"]["sources"].items()}
 
 
@@ -72,19 +78,22 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
 def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, list[dict]]:
     """Persist completion only from the same source evidence used by Statistics."""
     from swotflow_lite import runner
-    represented, conflicts = runner.verified_source_evidence(project)
+    groups = runner.project_groups(project, plan)
+    represented, conflicts = runner.verified_source_evidence(project, groups)
     rows = runner.cloud_rows(project)
     if conflicts:
         raise ValueError("Conflicting source ownership in EE; retain files and review before continuing.")
     confirmed = set() if on_verified else None
-    inflight = submitted_sources(rows)
+    inflight = submitted_sources(rows, groups)
     active = active_batches(plan, rows)
     for batch in plan["batches"]:
         if runner.batch_verified(batch, represented):
+            batch.pop("unverified_sources", None)
             if confirmed is not None:
                 confirmed.add(batch["id"])
             batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
         elif covered_by_task(batch, represented, inflight):
+            batch.pop("unverified_sources", None)
             batch.update(state="ee_pending", detail="EE tasks recorded; local and bucket files retained until verified.")
         elif batch["state"] == "ee_pending" and batch["id"] not in active:
             batch.update(state="attention", detail="EE ingestion remains incomplete; retained files and task errors are available for Resume.")

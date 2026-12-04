@@ -240,6 +240,32 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertNotIn('crs',json.dumps(row['manifest']))
         self.assertNotIn('missingData',json.dumps(row['manifest']))
 
+    def test_lite_blocks_partial_local_and_saved_staging_before_remote_writes(self):
+        from tests.test_lite_review import name
+        from swotflow_lite.project import write_json
+        from swotflow.verification.pipeline import digest
+        first, second = name(), name(scene="002F")
+        checksum = next(iter(self.proof["sources"].values()))
+        whole = {first:checksum, second:checksum}
+        plan = {"batches":[{"expected":whole}], "scope":{"tiles":["UTM35L"],"start":"2023-01-01","end":"2023-12-31"}}
+        self.config.lite_project = True
+        write_json(self.worker.store.logs/"lite_plan.json", plan)
+        partial = dict(self.proof, sources={first:checksum})
+        with mock.patch.object(self.worker.store, "artifact", return_value=partial):
+            with self.assertRaisesRegex(ValueError, "Incomplete or changed"):
+                self.prepare()
+        self.assertEqual(self.worker.rows(), [])
+        with mock.patch.object(self.worker.store, "artifact", return_value=dict(self.proof, sources=whole)):
+            row = self.prepare()
+        row.update(state="STAGED", receipt=dict(row["receipt"], sources={second:checksum}))
+        with self.assertRaisesRegex(ValueError,"Incomplete or changed"):
+            self.worker.advance(row)
+        self.worker._inventory_source_owners[digest(whole)] = {"another/asset"}
+        with self.assertRaisesRegex(ValueError, "Another Earth Engine image"):
+            self.worker.check_membership(self.item.asset_id, whole, self.path)
+        self.assertFalse(self.transport.requests)
+        self.assertFalse(self.transport.objects)
+
     def test_cloud_name_and_manifest_keep_uniform_and_mixed_processing_ranges(self):
         for crid, low, orbit, count in (('PGD0', 'PGD0-01', '555', None), ('MIXD', 'PIC0-02', '556', 1),
                                         ('PGD0', 'PGD0-01', '557', 0)):
@@ -428,10 +454,9 @@ class CloudWorkflowTests(unittest.TestCase):
         self.assertEqual(saved['state'],'VERIFIED'); self.assertIn('cleanup_error',saved)
         self.assertTrue(self.transport.objects)
         self.transport.delete_error=False
-        self.worker._terminal_reviewed.clear()  # A later explicit sync retries cleanup.
-        self.worker._initial_reconcile_done = False
         self.path.unlink()  # Local cleanup may already have independently verified/deleted the TIFF.
-        self.worker.reconcile()
+        with mock.patch("swotflow.earthengine.cloud.worker.time.monotonic", return_value=float("inf")):
+            self.worker.reconcile()
         self.assertTrue(self.worker.journal.get(row['asset_id'])['deleted_at'])
         self.assertEqual(len(self.transport.operations),1)
 

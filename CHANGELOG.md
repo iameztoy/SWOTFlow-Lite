@@ -1,5 +1,14 @@
 # Release history
 
+## 0.12.1 - 4 December 2026
+
+- Before writing a mosaic or sending it to the bucket or Earth Engine, Lite checks the complete planned membership. Previously cleaned inputs can reuse a proven complete output. Statistics and Resume reject two partial source lists masquerading as one complete mosaic.
+- A transient bucket deletion failure now gets bounded retries during the same Cloud session. Each attempt rechecks the verified EE asset and exact staging generation.
+
+- When a preferred NASA file fails to transfer or fails its byte or checksum check, Lite holds the batch and continues independent batches. It makes one catch-up pass per Start / Resume, reusing verified originals. This also applies when preparing one batch ahead.
+- Files that GDAL identifies as unreadable source products are held for review and Resume. Statistics under **Files and lineage → NASA inputs awaiting recovery** lists affected filenames. The stage history retains failed attempts after recovery. An unavailable catalogue search can identify only the affected window.
+- Exact-tile processing now also checks the saved batch source-list checksum against the fresh or resumed selection before processing. A failed input stage cannot trigger an upload repair for that batch. Existing project settings, asset IDs and source receipts remain compatible.
+
 ## 0.12.0 - 4 December 2026
 
 - Catalogue / plan checks each batch against the completed NASA selection before saving. Every preferred filename and provider checksum must appear exactly once across the planned batches. Previously started zone windows retain their checkpoints.

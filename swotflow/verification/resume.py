@@ -2,7 +2,7 @@
 from pathlib import Path
 from typing import Any
 
-from swotflow.verification.pipeline import VerificationStore, artifact_current, settings_key
+from swotflow.verification.pipeline import VerificationStore, artifact_current, settings_key, verified_group_artifacts
 
 
 def verified_resume_stages(config: dict[str, Any], saved: dict[str, Any],
@@ -15,7 +15,7 @@ def verified_resume_stages(config: dict[str, Any], saved: dict[str, Any],
     """
     from copy import deepcopy
     from swotflow.processing.extract import parse_config as extract_config, build_output_path
-    from swotflow.processing.mosaic import parse_config as mosaic_config
+    from swotflow.processing.mosaic import parse_config as mosaic_config, expected_mosaic_groups
     from swotflow.core.temporal import acquisition_scope
 
     required = {"download", "duplicates", "extract"}
@@ -50,30 +50,9 @@ def verified_resume_stages(config: dict[str, Any], saved: dict[str, Any],
     # lineage and current outputs can justify reusing the whole local prefix.
     if "mosaic" not in completed:
         return set(), ""
-    covered: set[str] = set()
-    active = None
-    for proof in artifacts.values():
-        if (proof["stage"] != "mosaic" or Path(proof["path"]).parent != mo.output_folder.resolve()
-                or proof["settings"] != settings_key("mosaic", mo)
-                or not proof["sources"] or not set(proof["sources"]) <= expected.keys()
-                or any(expected[n] != h for n, h in proof["sources"].items())):
-            continue
-        # Link the retained extraction receipts even if their rasters were cleaned.
-        if any(not artifacts.get(p) or artifacts[p]["sha256"] != h
-               for p, h in proof["inputs"].items()):
-            continue
-        if artifact_current(proof):
-            covered.update(proof["sources"])
-        elif not Path(proof["path"]).exists() and config.get("destination_parent"):
-            # Cleanup may use full pixel proof or exact confirmed ingestion.
-            # Operational reuse must accept that same provenance after deletion,
-            # including if the user later chooses a stricter deletion policy.
-            if active is None:
-                from swotflow.verification.pipeline import active_proofs
-                active = active_proofs(store, config["destination_parent"], include_ingestion=True)
-            from swotflow.verification.retention import source_proof_matches
-            if source_proof_matches(proof, active):
-                covered.update(proof["sources"])
-    if covered == set(expected):
+    memberships = {frozenset(sources): sources for sources in expected_mosaic_groups(expected, mo).values()}
+    covered, _ = verified_group_artifacts(mo, store, memberships, config.get("destination_parent", ""),
+                                          artifacts=artifacts)
+    if covered == memberships.keys():
         return required | ({"raw_cleanup", "mosaic", "extracted_cleanup"} & completed), scan_id
     return set(), ""

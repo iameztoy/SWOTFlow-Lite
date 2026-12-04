@@ -56,6 +56,35 @@ class VerifiedDownloadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete catalogue"):
             d.run_download(replace(self.config, max_granules=1), fake)
 
+    def test_partial_502_and_same_size_bad_bytes_retry_only_unverified_file(self) -> None:
+        from swotflow.processing import automation as engine
+        first, second = self.granule(), self.granule(scene="002F", concept="G2")
+        endpoint = FakePagedEarthaccess([first, second])
+        config = self.config
+        state = engine.ensure_run_state(engine.AutomationConfig(
+            self.root, {}, ["UTM30R"], config.start_date, config.end_date, run_id="retry", run_dir=self.root/"run"))
+        path = self.root / "cfg.yaml"
+        def partial(files, local_path, **_):
+            folder = Path(local_path)
+            (folder / first.name).write_bytes(b"downloaded")
+            (folder / second.name).write_bytes(b"wrongbytes")
+            raise RuntimeError("Status code: 502")
+        def execute():
+            return engine.execute_download_result(state, "UTM30R", path)
+        with mock.patch.object(engine, "load_download_config_file", return_value=config), \
+             mock.patch.object(d, "import_earthaccess", return_value=endpoint):
+            with mock.patch.object(endpoint, "download", side_effect=partial):
+                failed = execute()
+            self.assertTrue(failed.retry_source_download, failed.message)
+            self.assertEqual(failed.unverified_sources, [second.name])
+            engine.append_stage_result(state, failed)
+            self.assertEqual(engine.load_automation_run_state(state.json_path).stage_results[-1], failed)
+            fixed = execute()
+        self.assertEqual(fixed.status, "success", fixed.message)
+        self.assertEqual(endpoint.download_batches, [[second.name]])
+        self.assertEqual((config.output_folder / second.name).read_bytes(), b"downloaded")
+        self.assertTrue((config.output_folder / (second.name + ".incomplete")).exists())
+
     def test_same_size_corruption_fails_and_retry_quarantines_file(self) -> None:
         g = self.granule(data=b"abcdefghij")
         fake = FakePagedEarthaccess([g])  # writes ten bytes, but wrong content

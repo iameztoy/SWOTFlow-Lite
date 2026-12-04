@@ -390,6 +390,7 @@ def import_manual_batch(worker: CloudUploader, plan_path: Path, *, wait_for_ee: 
                     continue
                 try:
                     if row["state"] == "PREPARED":
+                        worker.check_membership(asset, row["receipt"]["sources"], row["local_file"])
                         owned = worker.transport.object(row)
                         if owned is not None:
                             if not source.get("generation"):

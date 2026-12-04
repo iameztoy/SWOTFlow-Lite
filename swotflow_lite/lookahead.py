@@ -6,6 +6,7 @@ from swotflow.project.lock import automation_session, upload_lock
 from swotflow_lite import overlap, runner
 from swotflow_lite.grouped_runner import group_config, verify_group_outputs
 from swotflow_lite.grouping import HEMISPHERE
+from swotflow_lite.download_recovery import batch_attempts, pending_source
 from swotflow_lite.project import write_json
 
 
@@ -51,6 +52,8 @@ def run_pipeline(project, plan, stop, progress, meter):
     outcome = "running"
 
     def record(batch, state, detail):
+        if state in {"locally_ready", "cloud_uploading"}:
+            batch.pop("unverified_sources", None)
         if state in {"running", "locally_ready", "cloud_uploading"}:
             pipeline.update(state="running", detail="One batch ahead on local disk.")
         batch.update(state=state, detail=detail)
@@ -79,7 +82,7 @@ def run_pipeline(project, plan, stop, progress, meter):
         pipeline.update(state="running", detail="One batch ahead on local disk.")
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
-            for number, batch in enumerate(batches, 1):
+            for number, batch, retry in batch_attempts(batches):
                 if stop.is_set():
                     break
                 if runner.batch_verified(batch, represented) or overlap.submitted(batch, represented, rows):
@@ -124,6 +127,13 @@ def run_pipeline(project, plan, stop, progress, meter):
                             record(batch, "paused", state.stop_reason or "Local stage paused.")
                             outcome = "paused"
                             break
+                        deferred = pending_source(state, batch, retry)
+                        if deferred:
+                            record(batch, *deferred)
+                            if active and active[1].done() and not settle():
+                                outcome = "attention"
+                                break
+                            continue
                         if state.errors or not state.preflight_ok or any(
                                 item.get("status") not in {"complete", "upload_pending"} for item in state.year_batches):
                             raise ValueError("; ".join(state.errors) or "The local stage checkpoint requires review.")

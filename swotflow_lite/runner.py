@@ -15,8 +15,9 @@ from swotflow.project.lock import automation_lock
 from swotflow.earthengine.cloud.journal import read_rows
 from swotflow_lite.planner import science_identity
 from swotflow_lite.project import validate, write_json, lite_lock
-from swotflow_lite.grouping import HEMISPHERE
+from swotflow_lite.grouping import HEMISPHERE, project_groups
 from swotflow_lite import overlap
+from swotflow_lite.download_recovery import batch_attempts, pending_source
 
 
 def cloud_rows(project: object) -> list[dict]:
@@ -25,22 +26,27 @@ def cloud_rows(project: object) -> list[dict]:
             if r["collection"] == project.config["destination_parent"]]
 
 
-def verified_sources(project: object) -> dict[str, dict]:
+def verified_sources(project: object, groups=None) -> dict[str, dict]:
     """Return source checksums from the last proven EE ingestion observations."""
-    return verified_source_evidence(project)[0]
+    return verified_source_evidence(project, groups)[0]
 
 
-def verified_source_evidence(project: object) -> tuple[dict[str, dict], list[dict]]:
+def verified_source_evidence(project: object, groups=None) -> tuple[dict[str, dict], list[dict]]:
     """Reject duplicate acquisition ownership instead of hiding it in a dictionary."""
     from swotflow.core.metadata import product_identity_key
     represented: dict[str, dict] = {}
     owners: dict[str, list] = {}
+    conflicts = []
     for row in cloud_rows(project):
         if row["state"] == "VERIFIED":
-            for name, checksum in row["receipt"]["sources"].items():
+            sources = row["receipt"]["sources"]
+            if groups is not None and groups.matches(sources) is False:
+                conflicts.append({"acquisition": "Incomplete or different planned mosaic",
+                                  "sources": sorted(sources), "assets": [row["asset_id"]]})
+                continue
+            for name, checksum in sources.items():
                 key = product_identity_key(name) or name
                 owners.setdefault(key, []).append((name, checksum, row["asset_id"]))
-    conflicts = []
     for key, entries in owners.items():
         if len({(name, asset) for name, _, asset in entries}) != 1:
             conflicts.append({"acquisition": key, "sources": sorted({x[0] for x in entries}),
@@ -178,6 +184,9 @@ def execute_batch(project, batch, folder, automatic, stop, progress):
     if config['mosaic'].get('grouping_mode') == HEMISPHERE:
         from swotflow_lite.grouped_runner import run_group_batch
         return run_group_batch(project,batch,folder,automatic,stop,progress)
+    from swotflow.verification.pipeline import digest
+    base.setdefault("automation", {})["lite_expected_sources_sha256"] = digest(batch["expected"])
+    automation.deferred_download_retry_passes = 0  # Lite schedules the retry after other batches.
     previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
     return engine.run_automation(automation, preflight_state=previous, stop_event=stop,
         progress_callback=lambda tile, stage, status, message: progress(f"{tile} / {stage}: {message}"))
@@ -196,6 +205,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     if plan["science"] != science_identity(config) or plan["scope"] != current_scope:
         raise ValueError("Scope/scientific settings changed. Refresh the plan before Resume.")
     automatic = config["lite"]["mode"] == "automatic"
+    groups = project_groups(project, plan)
     overlapping = overlap.enabled(config)
     meter = BatchProgress(plan["batches"], automatic, on_progress) if on_progress else None
     watch = {"on_verified": meter.verified} if meter else {}
@@ -209,15 +219,16 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
             return run_pipeline(project, plan, stop, progress, meter)
         if automatic:
             sync_and_cleanup(project, progress)
-        for batch_number, batch in enumerate(plan["batches"], 1):
+        for batch_number, batch, retry in batch_attempts(plan["batches"]):
             if stop.is_set():
                 progress("Stopped between batches; Resume preserves completed stages.")
                 break
-            represented = verified_sources(project)
+            represented = verified_sources(project, groups)
             if meter and batch_number == 1:
                 meter.verified({b["id"] for b in plan["batches"] if batch_verified(b, represented)
                                 or (not automatic and b["state"] == "locally_ready")})
             if batch_verified(batch, represented):
+                batch.pop("unverified_sources", None)
                 batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
                 write_json(path, plan)
                 if meter:
@@ -258,16 +269,21 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 state = execute_batch(project, batch, folder, automatic, stop, progress)
                 if state.stopped:
                     batch.update(state="paused", detail=state.stop_reason or "Stopped after current stage")
+                elif deferred := pending_source(state, batch, retry):
+                    batch.update(state=deferred[0], detail=deferred[1])
+                    progress(f"{batch['tile']} {batch['start']} / {deferred[0]}: {deferred[1]}")
                 elif state.errors or not state.preflight_ok or any(b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):
                     batch.update(state="attention", detail="; ".join(state.errors) or "A stage requires review; records and files retained.")
                 elif automatic:
-                    batch.update(state="ee_verified" if batch_verified(batch, verified_sources(project)) else "ee_pending",
+                    batch.update(state="ee_verified" if batch_verified(batch, verified_sources(project, groups)) else "ee_pending",
                                  detail="Cloud/EE outcomes retained in upload report.")
                 else:
                     batch.update(state="locally_ready", detail="Processing finished; manual bucket upload / EE ingestion still required.")
             except Exception as exc:
                 batch.update(state="attention", detail=str(exc))
                 progress(f"Batch retained for review: {exc}")
+            if batch["state"] in {"ee_verified", "ee_pending", "locally_ready"}:
+                batch.pop("unverified_sources", None)
             write_json(path, plan)
             if meter and (batch["state"] == "ee_verified" or (not automatic and batch["state"] == "locally_ready")):
                 meter.complete(batch)

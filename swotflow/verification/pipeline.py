@@ -420,6 +420,38 @@ def catalogue_selection(logs: Path, config: dict, scan_id: str = "") -> tuple[st
                             for s in snapshot["selections"] if s["selected"]}
 
 
+def verified_group_artifacts(config, store, expected, destination, *, hash_cache=None, artifacts=None):
+    """Find complete groups still available locally or verified after local cleanup."""
+    from swotflow.verification.retention import source_proof_matches
+
+    covered, local = set(), {}
+    active = None
+    if artifacts is None:
+        artifacts = store.artifacts()
+    settings = settings_key("mosaic", config)
+    output = config.output_folder.resolve()
+    for proof in artifacts.values():
+        sources = proof.get("sources", {})
+        membership = frozenset(sources)
+        if (proof.get("stage") != "mosaic" or expected.get(membership) != sources
+                or Path(proof["path"]).parent != output or proof.get("settings") != settings):
+            continue
+        if any(artifacts.get(path, {}).get("sha256") != sha for path, sha in proof["inputs"].items()):
+            continue
+        path = Path(proof["path"])
+        if artifact_current(proof, hash_cache=hash_cache):
+            local[path] = (proof["sha256"], sources)
+        elif not path.exists() and destination:
+            if active is None:
+                active = active_proofs(store, destination, include_ingestion=True)
+            if not source_proof_matches(proof, active):
+                continue
+        else:
+            continue
+        covered.add(membership)
+    return covered, local
+
+
 def pending_local_inputs(store: VerificationStore, snapshot: dict) -> list[str]:
     """Require current local outputs and this snapshot's exact source checksums."""
     candidates = {product_name(c["filename"]): c for c in snapshot["candidates"]}

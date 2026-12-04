@@ -371,12 +371,18 @@ def require_netcdf_driver(gdal: Any) -> Any:
     return driver
 
 
+class SourceReadError(RuntimeError):
+    """GDAL could open the driver but could not read this source product."""
+
+
 def open_netcdf_root(nc_path: Path, gdal: Any) -> Any:
     """Open the root NetCDF dataset with GDAL."""
     require_netcdf_driver(gdal)
     try:
         dataset = gdal.Open(str(nc_path))
     except RuntimeError as exc:
+        if any(reason in str(exc).lower() for reason in ("not recognized as", "unknown file format", "netcdf: hdf error")):
+            raise SourceReadError(f"Could not read the format of {nc_path.name}: {exc}") from exc
         raise RuntimeError(f"Could not open NetCDF root dataset: {nc_path.name}\n{exc}") from exc
     if dataset is None:
         raise RuntimeError(f"Could not open NetCDF root dataset: {nc_path.name}")
@@ -411,7 +417,7 @@ def open_subdataset(nc_path: Path, variable_name: str, gdal: Any) -> Any:
 
     available = [name for name, _description in subdatasets[:15]]
     extra = f"\nExplicit NETCDF open error: {explicit_error}" if explicit_error else ""
-    raise RuntimeError(
+    raise SourceReadError(
         f"Variable '{variable_name}' could not be opened from {nc_path.name}.{extra}\n"
         f"Available subdatasets (first 15): {available}"
     )

@@ -13,7 +13,8 @@ def on_run_exit(project, automatic, plan, stop, progress):
     try:
         yield
         failed = (plan.get("pipeline", {}).get("state") in {"attention", "verification_pending", "storage_pause"}
-                  or any(b["state"] in {"attention", "paused", "storage_pause"} for b in plan["batches"]))
+                  or any(b["state"] in {"attention", "paused", "storage_pause", "download_pending", "source_read_pending"}
+                         for b in plan["batches"]))
     finally:
         if (automatic and (failed or stop.is_set()) and project.config["lite"].get("recover_staging", True)
                 and project.config.get("cloud_upload", {}).get("delete_after_verification", True)):
