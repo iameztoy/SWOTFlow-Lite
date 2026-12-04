@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.11.0 — setup and workflow
+# SWOTFlow Lite v0.11.1 — setup and workflow
 
 ## First installation
 

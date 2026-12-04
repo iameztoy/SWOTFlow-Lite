@@ -546,6 +546,8 @@ def save_inventory(store: VerificationStore, inventory: dict) -> None:
     """Replace only a complete inventory snapshot, never an interrupted page list."""
     if inventory.get("partial") or inventory.get("nextPageToken") or not isinstance(inventory.get("assets"), list):
         raise ValueError("Incomplete EE inventory")
+    from swotflow.verification.inventory import validate_children
+    validate_children(inventory["collection"], inventory["assets"])
     store.logs.mkdir(parents=True, exist_ok=True)
     temp = store.logs / (uuid.uuid4().hex + ".tmp")
     temp.write_text(json.dumps(inventory), encoding="utf-8")
@@ -564,7 +566,13 @@ def load_inventory(store: VerificationStore, collection: str) -> dict:
     """Require the snapshot to belong to this exact destination."""
     path = inventory_path(store)
     value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return value if value.get("collection") == collection else {}
+    if not value or value.get("collection") != collection:
+        return {}
+    if value.get("partial") or value.get("nextPageToken") or not isinstance(value.get("assets"), list):
+        raise ValueError("Saved EE inventory is incomplete. Sync EE again.")
+    from swotflow.verification.inventory import validate_children
+    validate_children(collection, value["assets"])
+    return value
 
 
 def active_proofs(store: VerificationStore, collection: str, *, include_ingestion: bool = False) -> dict[str, dict]:

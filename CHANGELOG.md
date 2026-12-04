@@ -1,5 +1,10 @@
 # Release history
 
+## 0.11.1 - 4 December 2026
+
+- Lite checks each Earth Engine inventory before saving it or using it to confirm an upload. A repeated asset ID or pagination token triggers up to two fresh reads from the first page. Persistent failures retain the previous snapshot, and an asset from another collection is reported with its ID.
+- Statistics identifies invalid saved listings. In the same project, Cloud → Sync EE / clean verified copies refreshes the inventory and applies the configured cleanup checks. Start / Resume uses the existing plan and upload history.
+
 ## 0.11.0 - 3 December 2026
 
 - Added optional one-batch local preparation during Cloud uploads for automatic tile and zone processing. The default is off. A single Cloud publisher checks frozen TIFF and source receipts, honors staging and ingestion limits, and uses the existing metadata and guarded cleanup.

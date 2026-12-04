@@ -1,4 +1,4 @@
-# Batch overlap and worker tuning — v0.11.0
+# Batch overlap and worker tuning — v0.11.1
 
 In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
 

@@ -2136,8 +2136,33 @@ class EarthEngineUIUploader:
 
     def list_earth_engine_assets(self, ee: Any) -> List[AssetInventoryRecord]:
         """Return direct child assets from the configured destination parent."""
-        records: List[AssetInventoryRecord] = []
+        from swotflow.verification.inventory import UnstableListing, validate_children
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            try:
+                full_assets = self._read_inventory_pages(ee)
+                if self.config.verified_workflow:
+                    validate_children(self.config.destination_parent, full_assets)
+                break
+            except UnstableListing as exc:
+                if attempt == attempts:
+                    raise ValueError(f"{exc} All {attempts} inventory reads failed. "
+                                     "Use Cloud → Sync EE / clean verified copies before resuming.") from exc
+                self.logger.warning("%s Reading the collection again from page one (%d/%d).", exc, attempt + 1, attempts)
+        if self.config.verified_workflow and self.config.mosaic_manifest_csv:
+            from swotflow.verification.pipeline import VerificationStore, save_inventory, utc_now
+            save_inventory(VerificationStore(self.config.mosaic_manifest_csv.parent),
+                           {"collection": self.config.destination_parent, "finished_utc": utc_now(), "assets": full_assets})
+            self._verified_inventory = {a["id"]: a for a in full_assets}
+            if hasattr(self, "_verified_active_inputs"):
+                del self._verified_active_inputs
+        return [normalize_asset_record(asset) for asset in full_assets]
+
+    def _read_inventory_pages(self, ee: Any) -> list[dict]:
+        """Read one pass starting from page one and reject a repeating cursor."""
+        from swotflow.verification.inventory import UnstableListing
         full_assets: list[dict] = []
+        seen_tokens: set[str] = set()
         params: Dict[str, str] = {
             "parent": self.config.destination_parent,
             "pageSize": str(self.config.upload.ee_asset_inventory_page_size),
@@ -2149,23 +2174,14 @@ class EarthEngineUIUploader:
             except TypeError:
                 list_params = {key: value for key, value in params.items() if key != "parent"}
                 response = ee.data.listAssets(self.config.destination_parent, list_params)
-            records.extend(
-                normalize_asset_record(asset)
-                for asset in response.get("assets", [])
-            )
             full_assets.extend(response.get("assets", []))
             page_token = response.get("nextPageToken")
             if not page_token:
-                break
+                return full_assets
+            if page_token in seen_tokens:
+                raise UnstableListing(f"EE inventory repeated a page token for {self.config.destination_parent!r}.")
+            seen_tokens.add(page_token)
             params["pageToken"] = str(page_token)
-        if self.config.verified_workflow and self.config.mosaic_manifest_csv:
-            from swotflow.verification.pipeline import VerificationStore, save_inventory, utc_now
-            save_inventory(VerificationStore(self.config.mosaic_manifest_csv.parent),
-                           {"collection": self.config.destination_parent, "finished_utc": utc_now(), "assets": full_assets})
-            self._verified_inventory = {a["id"]: a for a in full_assets}
-            if hasattr(self, "_verified_active_inputs"):
-                del self._verified_active_inputs
-        return records
 
     def write_asset_inventory(self, records: Sequence[AssetInventoryRecord]) -> None:
         """Replace the indexed Earth Engine inventory and export its CSV snapshot."""

@@ -394,13 +394,12 @@ def represented_inputs(inventory: dict, mosaic_rows: list[dict]) -> tuple[list[d
     if inventory.get("partial") or inventory.get("nextPageToken") or not isinstance(inventory.get("assets"), list):
         raise ValueError("Supply a complete EE collection inventory")
     from swotflow.core.metadata import index_mosaic_lineage
+    from swotflow.verification.inventory import validate_children
+    validate_children(collection, inventory["assets"])
     lineage = index_mosaic_lineage(mosaic_rows)
-    represented, unresolved, seen = [], [], set()
+    represented, unresolved = [], []
     for asset in inventory["assets"]:
         aid = asset["id"]
-        if aid in seen or aid.rsplit("/", 1)[0] != collection:
-            raise ValueError("Duplicate or out-of-collection EE inventory asset")
-        seen.add(aid)
         try:
             source = c.source_record(asset, lineage)
             if not source["lineage_complete"]:

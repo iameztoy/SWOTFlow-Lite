@@ -22,6 +22,19 @@ from tests.test_lite_review import name
 
 
 class StatisticsTests(unittest.TestCase):
+    def test_bad_cached_inventory_identifies_asset_and_keeps_completion_unverified(self):
+        project = self.project
+        collection = project.config["destination_parent"]
+        row = {"id": collection + "/repeated", "type": "IMAGE"}
+        model.write_json(project.root/"00_logs/verification_ee_inventory.json",
+                         {"collection": collection, "assets": [row, row]})
+        model.write_json(project.root/"00_logs/lite_plan.json", self.plan)
+        with mock.patch.object(statistics, "verified_source_evidence", return_value=(self.represented, [])):
+            result = statistics.snapshot(project)
+        self.assertEqual(result["collection_lineage"]["status"], "invalid")
+        self.assertEqual(result["finished_tiles"], 0)
+        self.assertTrue(any(row["id"] in warning for warning in result["warnings"]))
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.folder=Path(self.temp.name)

@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.11.0
+# SWOTFlow Lite v0.11.1
 
 New Earth Engine mosaic names show the lowest and highest processing versions among their NASA inputs, for example `_MIN-PIC0-02_MAX-PGD0-01`. You can also filter the image properties `swot_processing_min` and `swot_processing_max`. The local mosaic manifest lists every contributing version.
 
@@ -36,7 +36,7 @@ Choose an **empty EE collection for a new Lite project**. To add tiles/dates or 
 ## Upgrading an existing work project
 
 1. In Process, choose **Stop after current stage** and wait for the run to finish stopping. Close Lite.
-2. For a Git installation, run `git pull --ff-only origin main` in the Lite application folder. For a ZIP installation, extract the v0.11.0 release and copy its application files into the existing application folder, keeping the installed `.venv`. This upgrade uses the v0.10.0 dependencies.
+2. For a Git installation, run `git pull --ff-only origin main` in the Lite application folder. For a ZIP installation, extract the v0.11.1 release and copy its application files into the existing application folder, keeping the installed `.venv`. This upgrade uses the v0.10.0 dependencies.
 3. Launch **Start_SWOTFlow_Lite.cmd**, choose **Open project** and select the existing data folder’s `project.yaml`. To enable lookahead, select **Process → Fully automatic → Prepare one batch ahead on disk during Cloud uploads**. Save settings, authenticate NASA for the session and choose **Start / Resume**. A scheduling change uses the existing catalogue plan, stage checkpoints and EE receipts.
 
 ## Storage and cleanup

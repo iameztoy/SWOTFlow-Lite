@@ -31,6 +31,63 @@ from swotflow.project.database import read_project_rows
 
 
 class UploaderDialogRegressionTests(unittest.TestCase):
+    def test_inventory_restarts_from_first_page_before_replacing_legacy_snapshot(self):
+        from swotflow.verification.pipeline import VerificationStore, inventory_path, load_inventory
+        import json
+        with tempfile.TemporaryDirectory() as temp:
+            config = self.uploader_config(Path(temp))
+            config.verified_workflow = True
+            worker = self.uploader(config)
+            parent = config.destination_parent
+            first, second = ({"id": f"{parent}/{leaf}", "type": "IMAGE"} for leaf in ("a", "b"))
+            store = VerificationStore(config.mosaic_manifest_csv.parent)
+            cached = inventory_path(store)
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_text(json.dumps({"collection": parent, "assets": [first, first]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "listed .* more than once"):
+                load_inventory(store, parent)
+            requests = []
+            pages = iter([{"assets": [first], "nextPageToken": "t"}, {"assets": [first]},
+                          {"assets": [first], "nextPageToken": "new"}, {"assets": [second]}])
+            def list_page(params):
+                requests.append(params.get("pageToken"))
+                return next(pages)
+            ee = mock.Mock()
+            ee.data.listAssets.side_effect = list_page
+            rows = worker.list_earth_engine_assets(ee)
+            self.assertEqual(requests, [None, "t", None, "new"])
+            self.assertEqual([r.asset_id for r in rows], [first["id"], second["id"]])
+            self.assertEqual(load_inventory(store, parent)["assets"], [first, second])
+
+    def test_persistent_or_foreign_listing_preserves_previous_snapshot_and_receipts(self):
+        from swotflow.verification.pipeline import VerificationStore, inventory_path, save_inventory
+        with tempfile.TemporaryDirectory() as temp:
+            config = self.uploader_config(Path(temp))
+            config.verified_workflow = True
+            worker = self.uploader(config)
+            parent = config.destination_parent
+            item = {"id": f"{parent}/a", "type": "IMAGE"}
+            store = VerificationStore(config.mosaic_manifest_csv.parent)
+            good = {"collection": parent, "assets": [item]}
+            save_inventory(store, good)
+            cached = inventory_path(store).read_bytes()
+            for page, calls, error in [
+                ({"assets": [item, item]}, 3, "more than once"),
+                ({"assets": [], "nextPageToken": "loop"}, 6, "repeated a page token"),
+                ({"assets": [{"id": f"{parent}_other/a"}]}, 1, "outside the selected collection"),
+            ]:
+                with self.subTest(error=error):
+                    ee = mock.Mock()
+                    ee.data.listAssets.return_value = page
+                    with self.assertRaisesRegex(ValueError, error):
+                        worker.list_earth_engine_assets(ee)
+                    self.assertEqual(ee.data.listAssets.call_count, calls)
+                    self.assertEqual(inventory_path(store).read_bytes(), cached)
+            with self.assertRaisesRegex(ValueError, "more than once"):
+                save_inventory(store, {**good, "assets": [item, item]})
+            self.assertEqual(inventory_path(store).read_bytes(), cached)
+            self.assertEqual(store.ingestions(), {})
+
     def test_existing_asset_with_unbound_revision_cannot_skip_verified_upload(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

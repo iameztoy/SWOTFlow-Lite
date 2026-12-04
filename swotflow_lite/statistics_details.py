@@ -248,7 +248,7 @@ def collect_details(project: object, plan: dict, represented: dict, lineage: dic
     tiles, windows = period_rows(project, plan, represented, lineage)
     tables.update(tiles=tiles, years=windows, cloud=cloud_table(cloud),
                   collection_unknown=lineage.get("unresolved_assets", []), collection_conflicts=lineage.get("conflicts", []))
-    warnings = []
+    warnings = [lineage["error"]] if lineage.get("error") else []
     def read_section(label: str, job: Any) -> Any:
         try:return job()
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:

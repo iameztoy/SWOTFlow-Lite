@@ -19,6 +19,7 @@ def collection_lineage(project: object) -> dict:
     from swotflow.consolidation.core import snapshot_asset
     from swotflow.core.metadata import product_identity_key
     from swotflow.verification.pipeline import VerificationStore, load_inventory, bound_ingestion, digest
+    from swotflow.verification.inventory import InventoryError
 
     store = VerificationStore(project.root / "00_logs")
     try:
@@ -56,7 +57,8 @@ def collection_lineage(project: object) -> dict:
                 "checked_at": inventory.get("finished_utc", "")}
     except (ValueError, KeyError, TypeError, OSError) as exc:
         return {"status": "invalid", "unresolved_assets": [], "conflicts": [], "checked_at": "",
-                "error": f"Inventory/lineage check unavailable ({type(exc).__name__}); Sync EE or review project history."}
+                "error": (f"{exc} Refresh the inventory under Cloud." if isinstance(exc, InventoryError) else
+                          f"Inventory/lineage check unavailable ({type(exc).__name__}); Sync EE or review project history.")}
 
 
 def snapshot(project: object) -> dict:
