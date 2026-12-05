@@ -1,5 +1,12 @@
 # Release history
 
+## 0.16.0 - 5 December 2026
+
+- Zone batches read each producing cleanup manifest once across their latitude bands. Each deletion still checks the current downstream receipt and file bytes. Per-tile file and byte counts remain in the usual checkpoints.
+- Process offers an optional early NASA download during verified zone cleanup. One writer starts the next untouched batch within the configured disk reserve. Normal processing adopts the same transfer and catalogue selection. The option starts off and applies to all preparation windows.
+- A completed mosaic stage can repeat the last ready notification inside its multiline log summary. Only the original worker notification now enters the upload queue.
+- Statistics shows whether early downloading is enabled. Earth Engine admission, the staging cap and the rules for removing verified Cloud objects continue to use the existing Cloud worker.
+
 ## 0.15.0 - 5 December 2026
 
 - Process can extract and mosaic complete date/pass groups during the remaining NASA downloads. The option starts enabled. Both tile and zone/hemisphere workflows use the saved catalogue membership, checksums and existing scientific processing.

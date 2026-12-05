@@ -7,7 +7,7 @@ from swotflow_lite import overlap, runner
 from swotflow_lite.grouped_runner import group_config, verify_group_outputs
 from swotflow_lite.grouping import HEMISPHERE
 from swotflow_lite.download_recovery import batch_attempts, pending_source
-from swotflow_lite.project import write_json
+from swotflow_lite.project import cleanup_overlap_enabled, write_json
 from swotflow_lite.streaming import ReadyMosaics
 from swotflow.processing.mosaic import parse_config as mosaic_config
 
@@ -100,6 +100,7 @@ def run_pipeline(project, plan, stop, progress, meter):
     stream = None
     streaming_job = None
     outcome = "running"
+    early = None
 
     def record(batch, state, detail):
         if state in {"locally_ready", "cloud_uploading"}:
@@ -137,6 +138,25 @@ def run_pipeline(project, plan, stop, progress, meter):
             return False
         return True
 
+    def start_next_download():
+        nonlocal early
+        if early is not None:
+            if not early.foreground.is_set() or not early.future.done():
+                return
+            early.close()
+            early = None
+        if retry or number >= len(batches) or stop.is_set() or (active and not active[1].done()):
+            return
+        upcoming = batches[number]
+        if runner.batch_verified(upcoming, represented) or overlap.submitted(upcoming, represented, rows):
+            return
+        from swotflow_lite.cleanup_overlap import next_cleanup_download
+        try:
+            early = next_cleanup_download(project, batch, upcoming, path.parent / "lite_runs" / upcoming["id"] / "grouped",
+                                          stop, progress)
+        except (ValueError, OSError) as exc:
+            progress(f"Early download deferred to the ordinary batch: {exc}")
+
     def mosaic_ready(filename):
         nonlocal stream, streaming_job
         if stop.is_set():
@@ -159,6 +179,9 @@ def run_pipeline(project, plan, stop, progress, meter):
             for number, batch, retry in batch_attempts(batches):
                 if stop.is_set():
                     break
+                if early is not None and early.batch_id != batch["id"]:
+                    early.close()
+                    early = None
                 if retry and active and active[0]["id"] == batch["id"] and not settle():
                     outcome = "attention"
                     break
@@ -216,8 +239,12 @@ def run_pipeline(project, plan, stop, progress, meter):
                             pass  # Re-enter the standard verified stages to recover missing local outputs.
                     if legacy or not (ready and local_done):
                         record(batch, "running", "Preparing locally from the saved plan.")
-                        state = runner.execute_batch(project, batch, folder, legacy, stop, progress,
-                                                     **({} if legacy else {"on_mosaic_ready": mosaic_ready}))
+                        options = {} if legacy else {"on_mosaic_ready": mosaic_ready}
+                        if cleanup_overlap_enabled(project.config):
+                            options["on_cleanup"] = start_next_download
+                            if early is not None and early.batch_id == batch["id"]:
+                                options["early_download"] = early
+                        state = runner.execute_batch(project, batch, folder, legacy, stop, progress, **options)
                         if state.stopped:
                             record(batch, "paused", state.stop_reason or "Local stage paused.")
                             outcome = "paused"
@@ -295,6 +322,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                 record(batch, "cloud_uploading", "Sending verified local mosaics under the Cloud staging cap.")
                 active = (batch, pool.submit(publish, project, batch, files, progress))
         finally:
+            if early is not None:
+                early.close()
             if stream is not None:
                 stream.cancel()
                 if streaming_job is not None:

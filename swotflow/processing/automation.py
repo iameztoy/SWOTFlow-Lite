@@ -1146,6 +1146,7 @@ def execute_download_result(
     *,
     progress_callback: ProgressCallback | None = None,
     stop_event: Any = None,
+    early_download=None,
 ) -> AutomationStageResult:
     """Run the download stage in-process so GUI Earthdata auth is reused."""
     started = now_text()
@@ -1167,10 +1168,21 @@ def execute_download_result(
             if state.config.base_config.get("automation", {}).get("lite_stream_groups"):
                 from swotflow_lite.group_pipeline import download_and_prepare
                 result = download_and_prepare(state, tile, tile_config_path, download_config,
-                                              report_progress, progress_callback, stop_event, run_download)
+                                              report_progress, progress_callback, stop_event, run_download,
+                                              **({"early": early_download} if early_download is not None else {}))
+            elif early_download is not None and early_download.matches(state.config.base_config, download_config):
+                try:
+                    result = early_download.adopt(report_progress).result()
+                finally:
+                    early_download.close()
             else:
+                if early_download is not None:
+                    early_download.close()
                 result = run_download(download_config, progress_callback=report_progress, stop_event=stop_event)
             status, message, return_code = summarize_download_result(result)
+            if early_download is not None and early_download.handoff:
+                started = early_download.started
+                message += " " + early_download.handoff
             log_handle.write(f"{message}\n")
             return AutomationStageResult(
                 run_id=state.run_id,
@@ -1224,6 +1236,7 @@ def cleanup_stage(
     stage: str,
     *,
     retain_path: Callable[[Path], bool] | None = None,
+    planned: list[CleanupCandidate] | None = None,
 ) -> tuple[int, int, list[str]]:
     """Delete safe cleanup candidates for one automation cleanup stage.
 
@@ -1252,10 +1265,9 @@ def cleanup_stage(
             return False
         return True
     # Scope before checksum reads; unrelated years/stages must not be rehashed.
-    candidates = [c for c in plan_cleanup_candidates(
-        config, include_partial_downloads=False, candidate_filter=in_scope,
-    ) if in_scope(c)]
-    return delete_cleanup_candidates(candidates)
+    if planned is None:
+        planned = plan_cleanup_candidates(config, include_partial_downloads=False, candidate_filter=in_scope)
+    return delete_cleanup_candidates([c for c in planned if in_scope(c)])
 
 
 def append_stage_result(state: AutomationRunState, result: AutomationStageResult) -> None:
@@ -1557,6 +1569,7 @@ def execute_cleanup_result(
     tile_config: Mapping[str, Any],
     tile: str,
     stage: str,
+    *, planned: list[CleanupCandidate] | None = None,
 ) -> AutomationStageResult:
     """Run one cleanup stage and return its result."""
     cleanup_stage_name = {
@@ -1565,7 +1578,8 @@ def execute_cleanup_result(
         "mosaic_cleanup": "mosaic",
     }[stage]
     started = now_text()
-    deleted, bytes_deleted, errors = cleanup_stage(tile_config, tile, cleanup_stage_name)
+    deleted, bytes_deleted, errors = cleanup_stage(tile_config, tile, cleanup_stage_name,
+                                                  **({"planned": planned} if planned is not None else {}))
     status = "success" if not errors else "warning"
     scope = "global verified mosaic sweep" if stage == "mosaic_cleanup" else f"{tile} {cleanup_stage_name}"
     from swotflow.verification.retention import (

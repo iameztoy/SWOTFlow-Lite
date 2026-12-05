@@ -220,7 +220,7 @@ class GroupingTests(unittest.TestCase):
                                                engine.now_text(),engine.now_text(),message=stage)
         with mock.patch.object(engine,'execute_download_result',side_effect=lambda s,t,*a,**k:execute(s,t,'download')), \
              mock.patch.object(engine,'execute_command_result',side_effect=execute), \
-             mock.patch.object(engine,'execute_cleanup_result',side_effect=lambda s,c,t,stage:execute(s,t,stage)), \
+             mock.patch.object(engine,'execute_cleanup_result',side_effect=lambda s,c,t,stage,**kw:execute(s,t,stage)), \
              mock.patch.object(grouped,'bind_selection',side_effect=lambda c,b,*a:c['mosaic'].update(selection_scan_id='bound')), \
              mock.patch.object(grouped,'verify_group_outputs',side_effect=lambda *a,**k:events.append(('proof',''))), \
              mock.patch.object(grouped,'storage_reserve_failure',return_value=None), \

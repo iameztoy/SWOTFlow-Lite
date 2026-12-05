@@ -148,6 +148,136 @@ class PartialBatchTests(unittest.TestCase):
                 self.assertFalse(execute().errors)
             self.assertEqual(saved, {p: Path(p).stat().st_mtime_ns for p in saved})
 
+    def test_single_group_window_adopts_download_without_a_second_nasa_scan(self):
+        from swotflow_lite.cleanup_overlap import next_cleanup_download
+        self.names = self.names[:2]
+        self.catalogue()
+        self.assertEqual(self.batch["groups"], 1)
+        self.batch.update(state="pending", source_bytes=sum(len(self.bytes[n]) for n in self.names))
+        stop = threading.Event()
+        transfers = []
+        service = FakeEarthaccess([])
+        def copy(granules, local_path, **kwargs):
+            paths = [Path(local_path) / g.name for g in granules]
+            for p in paths:
+                p.write_bytes(self.bytes[p.name])
+                transfers.append(p.name)
+            return paths
+        service.download = copy
+        with mock.patch.object(download, "import_earthaccess", return_value=service), \
+                mock.patch.object(download, "_AUTHENTICATED", True), \
+                mock.patch.object(download, "build_download_preview", return_value=self.preview) as preview:
+            early = next_cleanup_download(self.project, {"expected": {}}, self.batch, self.folder, stop, lambda _: None)
+            self.assertIsNotNone(early)
+            self.addCleanup(early.close)
+            self.assertFalse(early.future.result(15).stopped)
+            state = runner.execute_batch(self.project, self.batch, self.folder, False, stop, lambda _: None,
+                                         early_download=early)
+            preview.assert_called_once()
+            self.assertEqual(state.errors, [])
+            self.assertEqual(sorted(transfers), sorted(self.names))
+            download_row = next(r for r in state.stage_results if r.stage == "download")
+            self.assertIn("2 new source file(s)", download_row.message)
+            self.assertEqual(len(list(Path(self.config["processing"]["mosaics"]).glob("*.tif"))), 1)
+
+    def test_interrupted_early_download_reuses_verified_original_on_resume(self):
+        from swotflow_lite.cleanup_overlap import next_cleanup_download
+        self.catalogue()
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, download_during_cleanup=True)
+        self.batch.update(state="pending", source_bytes=sum(len(b) for b in self.bytes.values()))
+        stop = threading.Event()
+        transfers = []
+        service = FakeEarthaccess([])
+        def copy(granules, local_path, **kwargs):
+            paths = [Path(local_path) / g.name for g in granules]
+            for p in paths:
+                p.write_bytes(self.bytes[p.name])
+                transfers.append(p.name)
+            if len(transfers) == 1:
+                stop.set()
+            return paths
+        service.download = copy
+        with mock.patch.object(download, "import_earthaccess", return_value=service), \
+                mock.patch.object(download, "_AUTHENTICATED", True), \
+                mock.patch.object(download, "build_download_preview", return_value=self.preview):
+            early = next_cleanup_download(self.project, {"expected": {}}, self.batch, self.folder, stop, lambda _: None)
+            self.assertIsNotNone(early)
+            try:
+                self.assertTrue(early.future.result(15).stopped)
+            finally:
+                early.close()
+            self.assertEqual(len(transfers),1)
+            self.assertTrue((self.raw / transfers[0]).exists())
+            self.assertFalse((self.folder / "automation_run.json").exists())
+            stop.clear()
+            state = runner.execute_batch(self.project, self.batch, self.folder, False, stop, lambda _:None)
+            self.assertEqual(state.errors, [])
+            self.assertEqual(sorted(transfers), sorted(self.names))
+            proofs = VerificationStore(self.project.root / "00_logs").artifacts().values()
+            self.assertEqual({frozenset(p["sources"]) for p in proofs if p["stage"] == "mosaic"},
+                             set(map(frozenset, input_groups(self.batch["expected"]).values())))
+
+    def test_next_batch_adopts_one_download_and_resumes_after_verified_cleanup(self):
+        from swotflow_lite.cleanup_overlap import next_cleanup_download
+        from swotflow.project import insights
+        self.catalogue()
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, download_during_cleanup=True)
+        self.batch.update(state="pending", source_bytes=sum(len(b) for b in self.bytes.values()))
+        stop, began = threading.Event(), threading.Event()
+        transfers = []
+        service = FakeEarthaccess([])
+
+        def fetch(granules, local_path, **kwargs):
+            names = [g.name for g in granules]
+            transfers.append(names)
+            if len(transfers) == 1:
+                began.set()
+                if not adopted.wait(15):
+                    raise AssertionError("Foreground never adopted the early transfer")
+            paths = [Path(local_path) / n for n in names]
+            for p in paths:
+                p.write_bytes(self.bytes[p.name])
+            return paths
+
+        service.download = fetch
+        adopted = threading.Event()
+        with mock.patch.object(download, "import_earthaccess", return_value=service), \
+                mock.patch.object(download, "_AUTHENTICATED", True), \
+                mock.patch.object(download, "build_download_preview", return_value=self.preview) as preview:
+            early = next_cleanup_download(self.project, {"expected": {}}, self.batch, self.folder, stop, lambda _: None)
+            self.assertIsNotNone(early)
+            self.addCleanup(early.close)
+            self.assertTrue(began.wait(10))
+            self.assertEqual(len(transfers[0]), 1)
+            original_adopt = early.adopt
+            def foreground(progress):
+                future = original_adopt(progress)
+                adopted.set()
+                return future
+            completed = []
+            with mock.patch.object(early, "adopt", side_effect=foreground) as handoff, \
+                    mock.patch.object(insights, "read_csv_rows", wraps=insights.read_csv_rows) as reads:
+                state = runner.execute_batch(self.project, self.batch, self.folder, False, stop, lambda _: None,
+                                             early_download=early, on_cleanup=lambda: completed.append(True))
+            self.assertEqual(state.errors, [])
+            self.assertFalse(state.stopped)
+            handoff.assert_called_once()
+            preview.assert_called_once()
+            self.assertEqual(completed, [True])
+            self.assertEqual(sorted(n for wave in transfers for n in wave), sorted(self.names))
+            for section in ("extract", "mosaic"):
+                path = Path(self.config[section]["manifest_csv"])
+                self.assertEqual(sum(call.args[0] == path for call in reads.call_args_list), 1)
+            receipts = [r for r in state.stage_results if r.stage in {"raw_cleanup", "extracted_cleanup"}]
+            self.assertEqual(sum(r.deleted_files for r in receipts if r.stage == "raw_cleanup"), len(self.names))
+            proofs = VerificationStore(self.project.root / "00_logs").artifacts().values()
+            self.assertEqual({frozenset(p["sources"]) for p in proofs if p["stage"] == "mosaic"},
+                             set(map(frozenset, input_groups(self.batch["expected"]).values())))
+            with mock.patch.object(automation, "execute_download_result", side_effect=AssertionError("duplicate")):
+                resumed = runner.execute_batch(self.project, self.batch, self.folder, False, stop, lambda _: None)
+            self.assertEqual(resumed.errors, [])
+            self.assertFalse(list(self.raw.glob("*.nc")))
+
     def test_complete_group_mosaics_while_later_nasa_transfer_is_blocked(self):
         self.run_overlapping_fixture()
 

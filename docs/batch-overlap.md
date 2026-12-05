@@ -1,4 +1,12 @@
-# Batch overlap and worker tuning — v0.15.0
+# Batch overlap and worker tuning — v0.16.0
+
+## Download during zone cleanup
+
+In **Process**, select automatic upload, **Prepare one batch ahead on disk during Cloud uploads**, verified group processing and intermediate cleanup. For zone/hemisphere grouping, **Download next zone batch during verified cleanup (one writer)** optionally starts the next untouched window's ordinary NASA download while the previous window removes verified intermediate files. It starts disabled. Half-month, calendar-month and longer windows use the same rule.
+
+Early transfer uses one writer, at most eight originals and at most 256 MiB until the normal scheduler admits the next batch. Each early file must fit above the configured free-space reserve. After admission the same download uses your normal network batch size and concurrency. The option does not stage a mosaic in Cloud early. Stop and Resume preserve verified originals and the catalogue history. A batch that is already underway follows its ordinary checkpoint.
+
+Disk contention depends on file size and other activity. Compare total elapsed time across similar windows on your own drive. The Statistics setting reports whether the option is available and selected. The download stage history includes the head start in seconds and the count and bytes of new files already verified when ordinary processing took over. This interval can overlap the preceding cleanup. Actual downloaded files and verified EE coverage still come from the normal receipts.
 
 The **Preparation window** controls how dates are packed for one selected UTM zone/hemisphere. **Calendar month** starts a fresh window each month. **Calendar year** starts one each year. Lite can split either window at the target mosaic count or source size, keeping a single acquisition day together. NASA catalogue searches can span a year even when processing is monthly.
 

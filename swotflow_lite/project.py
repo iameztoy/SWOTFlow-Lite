@@ -20,7 +20,15 @@ LITE_DEFAULTS = {"schema_version": 1, "batch_mosaics": 50, "batch_source_gib": 2
                  "max_prepared_gib": 20.0, "min_free_gib": 10.0, "zone_batch_window": "adaptive",
                  "mode": "prepare", "start_after_plan": False, "cleanup_intermediates": True, "cleanup_mosaics": True,
                  "overlap_ee_ingestion": False, "prepare_one_ahead": False, "max_pending_batches": 2,
-                 "recover_staging": True, "process_verified_groups": True}
+                 "recover_staging": True, "process_verified_groups": True, "download_during_cleanup": False}
+
+
+def cleanup_overlap_enabled(config: dict) -> bool:
+    from swotflow_lite.grouping import HEMISPHERE
+    lite = config.get("lite", {})
+    return bool(lite.get("mode") == "automatic" and lite.get("prepare_one_ahead")
+                and lite.get("download_during_cleanup") and lite.get("process_verified_groups", True)
+                and lite.get("cleanup_intermediates") and config["mosaic"].get("grouping_mode") == HEMISPHERE)
 
 
 @contextmanager
@@ -101,6 +109,8 @@ def validate(config: dict, *, cloud: bool = False) -> None:
         raise ValueError("Prepare next batch must be enabled or disabled.")
     if type(settings.get("prepare_one_ahead", False)) is not bool:
         raise ValueError("Local batch lookahead must be enabled or disabled.")
+    if type(settings.get("download_during_cleanup", False)) is not bool:
+        raise ValueError("Downloading during cleanup must be enabled or disabled.")
     if type(settings.get("process_verified_groups", True)) is not bool:
         raise ValueError("Processing verified groups during NASA downloads must be enabled or disabled.")
     if type(settings.get("recover_staging", True)) is not bool:

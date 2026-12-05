@@ -192,7 +192,8 @@ def sync_and_cleanup(project: object, progress: Callable[[str], None] = lambda _
                 progress("; ".join(errors[:3]))
 
 
-def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready=None):
+def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready=None,
+                  early_download=None, on_cleanup=None):
     """Use the same local checkpoints and science for all scheduling modes."""
     config = project.config
     mode = "automatic" if automatic else "prepare"
@@ -212,15 +213,18 @@ def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosai
     from swotflow.processing.mosaic import MOSAIC_READY_PREFIX
 
     def stage_progress(tile, stage, status, message):
-        if stage.rsplit("/", 1)[-1] == "mosaic" and MOSAIC_READY_PREFIX in message:
+        if (status == "running" and stage.rsplit("/", 1)[-1] == "mosaic"
+                and MOSAIC_READY_PREFIX in message and "\n" not in message):
             if on_mosaic_ready is not None:
-                on_mosaic_ready(message.split(MOSAIC_READY_PREFIX, 1)[1])
+                on_mosaic_ready(message.partition(MOSAIC_READY_PREFIX)[2])
         else:
             progress(f"{tile} / {stage}: {message}")
 
     if config['mosaic'].get('grouping_mode') == HEMISPHERE:
         from swotflow_lite.grouped_runner import run_group_batch
-        return run_group_batch(project,batch,folder,automatic,stop,progress,stage_progress=stage_progress)
+        return run_group_batch(project,batch,folder,automatic,stop,progress,stage_progress=stage_progress,
+                               **({"early_download": early_download} if early_download else {}),
+                               **({"on_cleanup": on_cleanup} if on_cleanup else {}))
     configure_batch_execution(base, batch, folder)
     automation.deferred_download_retry_passes = 0  # Lite schedules the retry after other batches.
     previous = engine.load_automation_run_state(state_path) if state_path.exists() else None

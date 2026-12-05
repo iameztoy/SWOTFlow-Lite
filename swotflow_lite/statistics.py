@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from swotflow_lite.project import cleanup_overlap_enabled
 from swotflow.project.insights import collect_project_insights
 from swotflow_lite.overlap import active_batches, checked_pipeline_state, enabled, observed_batch_checkpoint, submitted_sources
 from swotflow_lite.runner import verified_source_evidence, cloud_rows
@@ -141,6 +142,7 @@ def snapshot(project: object) -> dict:
                "Lite mosaics waiting locally for staging capacity":str(sum(r["state"] == "WAITING_CAP" or r.get("capacity_pending", False) for r in cloud)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite group processing during NASA downloads": "enabled" if project.config["lite"].get("process_verified_groups", True) else "disabled",
+               "Lite NASA download during zone cleanup": "enabled" if cleanup_overlap_enabled(project.config) else "disabled",
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":checked_pipeline_state(plan.get('pipeline',{}).get('state','sequential'), rows),
                "Lite originals represented in last verified EE assets":str(verified),

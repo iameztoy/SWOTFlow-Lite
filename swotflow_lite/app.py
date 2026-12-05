@@ -22,7 +22,7 @@ from swotflow_lite import project as model, planner, runner, statistics
 from swotflow_lite.tile_selection import ContinentPicker, TileMapDialog, combine_continents
 from swotflow_lite.statistics_ui import StatisticsPanel
 from swotflow_lite.statistics_details import requested_scope, nasa_search_details, export_statistics
-from swotflow_lite.grouping import LABELS, EXACT, WINDOWS
+from swotflow_lite.grouping import LABELS, EXACT, HEMISPHERE, WINDOWS
 from swotflow_lite.zone_ui import ZonePanel
 from swotflow_lite.run_progress import RunProgressPanel
 
@@ -170,6 +170,10 @@ class LiteApp:
         self.ahead_control = ttk.Checkbutton(route, text="Prepare one batch ahead on disk during Cloud uploads",
                                              variable=self.prepare_ahead)
         self.ahead_control.grid(row=4, column=0, sticky="w")
+        self.download_cleanup = tk.BooleanVar(value=False)
+        self.cleanup_ahead_control = ttk.Checkbutton(route, text="Download next zone batch during verified cleanup (one writer)",
+                                                    variable=self.download_cleanup)
+        self.cleanup_ahead_control.grid(row=7, column=0, sticky="w")
         self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
         self.pending_options.grid(row=5, column=0, sticky="w")
@@ -179,8 +183,6 @@ class LiteApp:
         self.entry(self.pending_options, 0, "max_pending_batches", "Maximum unfinished ingestion batches (1–8)", "2")
         self.mode.trace_add("write", self.update_route_options)
         self.overlap_ee.trace_add("write", self.update_route_options)
-        self.update_route_options()
-
         self.zone_panel = ZonePanel(self, frame)
         self.zone_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         self.zone_panel.refresh()
@@ -203,6 +205,9 @@ class LiteApp:
             self.entry(self.advanced, row, key, label, default)
         self.intermediate = tk.BooleanVar(value=True)
         self.mosaic_cleanup = tk.BooleanVar(value=True)
+        for control in (self.group_pipeline, self.vars["grouping"], self.intermediate):
+            control.trace_add("write", self.update_route_options)
+        self.update_route_options()
         ttk.Checkbutton(self.advanced, text="Clean downloaded and extracted files after verified processing",
                         variable=self.intermediate).grid(row=8, column=0, columnspan=2, sticky="w")
         ttk.Checkbutton(self.advanced, text="Clean local mosaics after verified EE ingestion and matching provenance",
@@ -264,6 +269,11 @@ class LiteApp:
         else:
             self.overlap_control.grid_remove()
             self.ahead_control.grid_remove()
+        if automatic and self.prepare_ahead.get() and LABELS.get(self.vars["grouping"].get()) == HEMISPHERE:
+            self.cleanup_ahead_control.grid()
+            self.cleanup_ahead_control.configure(state="normal" if self.group_pipeline.get() and self.intermediate.get() else "disabled")
+        else:
+            self.cleanup_ahead_control.grid_remove()
         if automatic and (self.overlap_ee.get() or self.prepare_ahead.get()):
             self.pending_options.grid()
         else:
@@ -415,6 +425,7 @@ class LiteApp:
         self.numeric_orbit_ids.set(cloud.get("numeric_orbit_ids", False))
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
+        self.download_cleanup.set(l.get("download_during_cleanup", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
         self.group_pipeline.set(l.get("process_verified_groups", True))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
@@ -450,6 +461,7 @@ class LiteApp:
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
+            c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
             c["lite"]["process_verified_groups"] = self.group_pipeline.get()
             c["lite"]["recover_staging"] = self.recover_staging.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()

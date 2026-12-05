@@ -12,6 +12,7 @@ import threading
 from typing import Callable
 import yaml
 
+from swotflow.project.insights import plan_batch_intermediates
 from swotflow.processing import automation as engine
 from swotflow.processing.mosaic import parse_config as mosaic_config
 from swotflow.processing.automation_years import storage_reserve_failure
@@ -19,7 +20,7 @@ from swotflow.verification.pipeline import VerificationStore, catalogue_selectio
 from swotflow.verification.resume import verified_resume_stages
 from swotflow.verification.download import assert_project_not_reset
 from swotflow.verification.file_cache import CleanupHashCache
-from swotflow_lite.grouping import HEMISPHERE, batch_tiles, configure_batch_execution, input_groups
+from swotflow_lite.grouping import HEMISPHERE, batch_tiles, configure_batch_execution, input_groups, source_tile
 from swotflow_lite.overlap import completion_mode
 
 
@@ -67,7 +68,8 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
 
 
 def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
-                    stop: threading.Event, progress: Callable[[str],None], *, stage_progress=None) -> engine.AutomationRunState:
+                    stop: threading.Event, progress: Callable[[str],None], *, stage_progress=None,
+                    early_download=None, on_cleanup=None) -> engine.AutomationRunState:
     """Resume shared stages, checking headroom, source selection and group completeness."""
     assert_project_not_reset(project.root/'00_logs')
     config = group_config(project, batch, folder, automatic)
@@ -76,6 +78,7 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
         min_free_space_gb=project.config['lite']['min_free_gib'],run_id=batch['id']+'_'+('automatic' if automatic else 'prepare'),run_dir=folder)
     path = folder/'group_config.yaml'
     hash_cache=CleanupHashCache()
+    owners = {name: source_tile(name) for name in batch['expected']}
     def verify():
         verify_group_outputs(config,batch,project.root,hash_cache=hash_cache)
     with engine.automation_lock(project.root), engine.keep_system_awake(enabled=True,keep_display_awake=False):
@@ -117,13 +120,21 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
                         continue
                     # Recheck every grouped output before deleting any extracted source.
                     if stage=='extracted_cleanup':verify()
+                    if on_cleanup is not None and (stage == 'extracted_cleanup' or
+                            (stage == 'raw_cleanup' and (path, 'mosaic') in state.prepared_stages)):
+                        on_cleanup()
+                        on_cleanup = None
                     members=['ALL'] if stage=='mosaic_cleanup' else batch_tiles(batch)
+                    planned = (plan_batch_intermediates(config, stage.removesuffix('_cleanup'), owners)
+                               if stage != 'mosaic_cleanup' else None)
                     for tile in members:
-                        result=engine.execute_cleanup_result(state,config,tile,stage)
+                        options = {'planned': planned.get(tile, [])} if planned is not None else {}
+                        result=engine.execute_cleanup_result(state,config,tile,stage,**options)
                         engine.append_stage_result(state,result);callback(tile,stage,result.status,result.message)
                     continue
                 if stage=='download':
-                    result=engine.execute_download_result(state,batch['tile'],path,progress_callback=callback,stop_event=stop)
+                    result=engine.execute_download_result(state,batch['tile'],path,progress_callback=callback,stop_event=stop,
+                                                          **({'early_download': early_download} if early_download else {}))
                 else:
                     if stage=='upload':verify()
                     result=engine.execute_command_result(state,batch['tile'],stage,path,Path(config['gdal']['python']),progress_callback=callback)

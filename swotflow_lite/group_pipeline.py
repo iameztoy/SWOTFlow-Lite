@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from queue import Empty, Queue
@@ -67,9 +68,13 @@ class VerifiedGroups:
 def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path,
                          download_config: DownloadConfig, download_progress: Callable,
                          progress: engine.ProgressCallback | None, stop: Event | None,
-                         download: Callable[..., DownloadResult]) -> DownloadResult:
+                         download: Callable[..., DownloadResult], *, early=None) -> DownloadResult:
     """Join all readers before cleanup. On interruption, only ordinary proofs survive."""
-    groups = VerifiedGroups(yaml.safe_load(path.read_text(encoding="utf-8")), state.config.project_root)
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if early is not None and not early.matches(config, download_config):
+        early.close()
+        early = None
+    groups = early.groups if early else VerifiedGroups(config, state.config.project_root)
     cancelled = Event()
 
     class Stop:
@@ -113,8 +118,13 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
             progress(tile, result.stage, result.status, result.message)
         return result
 
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-nasa") as producer:
-        future = producer.submit(fetch)
+    with ExitStack() as workers:
+        if early is None:
+            producer = workers.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-nasa"))
+            future = producer.submit(fetch)
+        else:
+            workers.callback(early.close)
+            future = early.adopt(download_progress)
         try:
             finished = False
             while not finished and (ready := groups.ready.get()) is not None:

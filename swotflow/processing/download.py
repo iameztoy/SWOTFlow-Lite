@@ -473,6 +473,11 @@ def authenticate(
     return auth
 
 
+def session_authenticated() -> bool:
+    """An optional background transfer must never open an interactive login prompt."""
+    return _AUTHENTICATED
+
+
 def ensure_authenticated(earthaccess_module: Any = None) -> None:
     """Authenticate once per Python process before downloading."""
     if not _AUTHENTICATED:
@@ -1493,6 +1498,7 @@ def run_download(
     *,
     on_selection: Optional[Callable[[DownloadPreview], list[str]]] = None,
     on_verified: Optional[Callable[[list[str]], None]] = None,
+    transfer_width: Optional[Callable[[DownloadGranule], int]] = None,
 ) -> DownloadResult:
     """Search for matching granules and download missing files."""
     from swotflow.verification.download import assert_project_not_reset
@@ -1500,7 +1506,7 @@ def run_download(
     with download_folder_lock(config.output_folder):
         if (on_selection or on_verified) and not config.verified_downloads:
             raise ValueError("Group preparation requires verified NASA downloads.")
-        return _run_download(config, earthaccess_module, progress_callback, stop_event, on_selection, on_verified)
+        return _run_download(config, earthaccess_module, progress_callback, stop_event, on_selection, on_verified, transfer_width)
 
 
 def _run_download(
@@ -1510,6 +1516,7 @@ def _run_download(
     stop_event: Any,
     on_selection=None,
     on_verified=None,
+    transfer_width=None,
 ) -> DownloadResult:
     """Run a download while owning its output-folder lock."""
     config._verification_cache.clear()
@@ -1622,7 +1629,17 @@ def _run_download(
             history.transfer(preview.history_scan_id, granules, statuses, "files_verified")
         on_verified([g.file_name for g in granules])
 
-    for batch in chunks(to_download, config.batch_size):
+    def transfer_batches():
+        if transfer_width is None:
+            yield from chunks(to_download, config.batch_size)
+            return
+        offset = 0
+        while offset < total:
+            width = max(1, min(config.batch_size, transfer_width(to_download[offset])))
+            yield to_download[offset:offset + width]
+            offset += width
+
+    for batch in transfer_batches():
         if stop_event is not None and stop_event.is_set():
             stopped = True
             for pending in to_download[completed_attempts:]:

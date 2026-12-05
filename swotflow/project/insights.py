@@ -1799,6 +1799,59 @@ def raw_path_for_extracted_source(source: Path, raw_folder: Path) -> Path:
     return raw_folder / f"{stem}.nc"
 
 
+def add_intermediate_candidate(candidates, stage: str, path: Path, manifest: Path) -> None:
+    if stage == "raw":
+        add_cleanup_candidate(
+            candidates, stage=stage, path=path, protected_by=str(manifest),
+            reason="Raw NetCDF has a completed extraction manifest row.",
+        )
+    else:
+        add_geotiff_candidate_with_sidecars(
+            candidates, stage=stage, path=path, protected_by=str(manifest),
+            reason="Extracted GeoTIFF is recorded as a source of a completed mosaic group.",
+            sidecar_reason="Extracted GeoTIFF sidecar belongs to a completed mosaic source.",
+        )
+
+
+def plan_batch_intermediates(config: Mapping[str, Any], stage: str,
+                             owners: Mapping[str, str]) -> dict[str, list[CleanupCandidate]]:
+    """Read the producing manifest once for every latitude band in this batch."""
+    if stage not in {"raw", "extracted"} or not config["download"].get("verified_downloads"):
+        raise ValueError("Batch intermediate cleanup requires verified source files.")
+    raw = stage == "raw"
+    manifest = config_path(config, "extract" if raw else "mosaic", "manifest_csv")
+    project_folder = processing_path(config, "raw_downloads" if raw else "extracted_geotiffs")
+    directory = config_path(config, "download" if raw else "extract", "output_folder", str(project_folder)).resolve()
+    rows = read_csv_rows(manifest)
+    if raw:
+        names = (r.get("input_nc", "") for r in completed_extract_rows(rows))
+    else:
+        names = (name for row in completed_mosaic_rows(rows)
+                 for name in parse_json_list(row.get("input_files", "")))
+    candidates: Dict[Path, CleanupCandidate] = {}
+    seen = set()
+    for name in names:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        path = Path(name)
+        if path.with_suffix(".nc").name not in owners:
+            continue
+        if not path.resolve().is_relative_to(directory):
+            continue
+        add_intermediate_candidate(candidates, stage, path, manifest)
+
+    from swotflow.core.sidecars import geotiff_scope_path
+    from swotflow.verification.pipeline import cleanup_guards
+    by_tile: dict[str, list[CleanupCandidate]] = {}
+    if candidates:
+        for item in cleanup_guards(dict(config), list(candidates.values())):
+            parent = geotiff_scope_path(item.path)
+            tile = owners[parent.with_suffix(".nc").name]
+            by_tile.setdefault(tile, []).append(item)
+    return by_tile
+
+
 def plan_cleanup_candidates(
     config: Mapping[str, Any], *, include_partial_downloads: bool = True,
     candidate_filter: Callable[[CleanupCandidate], bool] | None = None,
@@ -1815,25 +1868,12 @@ def plan_cleanup_candidates(
 
     for row in completed_extract_rows(read_csv_rows(extract_manifest)):
         path = Path(row.get("input_nc", ""))
-        add_cleanup_candidate(
-            candidates,
-            stage="raw",
-            path=path,
-            reason="Raw NetCDF has a completed extraction manifest row.",
-            protected_by=str(extract_manifest),
-        )
+        add_intermediate_candidate(candidates, "raw", path, extract_manifest)
 
     for row in completed_mosaic_rows(read_csv_rows(mosaic_manifest)):
         for source in parse_json_list(row.get("input_files", "")):
             path = Path(source)
-            add_geotiff_candidate_with_sidecars(
-                candidates,
-                stage="extracted",
-                path=path,
-                reason="Extracted GeoTIFF is recorded as a source of a completed mosaic group.",
-                sidecar_reason="Extracted GeoTIFF sidecar belongs to a completed mosaic source.",
-                protected_by=str(mosaic_manifest),
-            )
+            add_intermediate_candidate(candidates, "extracted", path, mosaic_manifest)
         for source, _reason in mosaic_excluded_sources(row):
             path = Path(source)
             add_geotiff_candidate_with_sidecars(
