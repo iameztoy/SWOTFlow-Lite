@@ -27,7 +27,7 @@ GROUPS = {
 }
 
 DEFAULT_NOTES = {
-    "download_gaps":"Named originals from the latest deferred download or source-read checkpoint. A catalogue request failure can leave a pending batch with no individual filenames identified yet.",
+    "download_gaps":"Original filenames held at download, extraction or mosaicking. A catalogue request failure can leave a window pending until its inputs are known.",
     "zones":"Complete means all preferred NASA inputs in the selected scope are represented in verified EE assets, not continuous valid pixels. No available acquisitions differs from missing or failed processing.",
     "tiles":"Completion requires every preferred available input across the full selected period. A successful empty catalogue search is not a download failure or proof of continuous spatial coverage.",
     "years":"Each year records expected preferred NASA inputs, verified inputs and pending processing. No available acquisitions means a successful catalogue search returned none; spatial NoData is a separate question.",

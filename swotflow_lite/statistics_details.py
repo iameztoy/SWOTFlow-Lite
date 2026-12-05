@@ -94,7 +94,7 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
                 state = "verification_stale"
             else:
                 state = "complete"
-        elif states & {"attention", "download_pending", "source_read_pending"}:
+        elif states & {"attention", "download_pending", "source_read_pending", "mosaic_pending", "upload_retry_pending"}:
             state = "attention"
         elif states & {"paused", "storage_pause"}:
             state = "paused"
@@ -174,6 +174,7 @@ def cloud_table(rows: list[dict]) -> list[dict]:
             "route":"manual import" if manual else "automatic transfer", "local_file":row.get("local_file", ""),
             "bucket":row.get("bucket", ""), "object":row.get("object", ""), "bytes":row.get("size", 0),
             "operation":row.get("operation", ""), "updated_at":row.get("updated_at", ""),
+            "transfer_interruptions":row.get("transfer_interruptions", 0), "ee_file_failure":row.get("ee_file_failure", ""),
             "cloud_deleted_at":row.get("deleted_at", ""), "manual_deleted_at":manual.get("deleted_at", ""),
             "last_release_at":row.get("last_release_at", ""), "released_generation":row.get("released_generation", ""),
             "manual_generation":manual.get("generation", ""), "generation":row.get("generation", ""),

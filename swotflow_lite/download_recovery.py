@@ -23,18 +23,22 @@ def pending_source(state, batch: dict, retry: bool) -> tuple[str, str] | None:
             continue
         if result.status != "failed":
             return None
-        if result.stage == "extract" and result.unreadable_sources:
-            if not batch["expected"].keys() >= set(result.unreadable_sources):
+        names = (result.unreadable_sources if result.stage == "extract" else
+                 result.failed_mosaic_sources if result.stage == "mosaic" else [])
+        if names:
+            if not batch["expected"].keys() >= set(names):
                 return None
-            batch["unverified_sources"] = list(result.unreadable_sources)
-            return "source_read_pending", ("Could not read the required data from the listed inputs. "
-                    f"Keeping the batch for review and Resume. {result.message}")
+            batch["unverified_sources"] = list(names)
+            batch["local_holds"] = {result.stage: list(names)}
+            return ("source_read_pending" if result.stage == "extract" else "mosaic_pending",
+                    f"Affected mosaic groups are held for review and Resume. {result.message}")
         if result.stage != "download" or not result.retry_source_download:
             return None
         names = result.unverified_sources
         if not batch["expected"].keys() >= set(names):
             return None  # A changed selection needs review against the saved plan.
         batch["unverified_sources"] = list(names)
+        batch["local_holds"] = {"download": list(names)}
         next_step = ("Still pending. Start / Resume retries this window." if retry else
                      "Continuing other batches; this window is queued for one catch-up attempt.")
         return "download_pending", f"{next_step} {result.message}"

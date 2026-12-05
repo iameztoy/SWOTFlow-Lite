@@ -88,11 +88,56 @@ class SchedulerTests(unittest.TestCase):
     def test_exact_tile_pipeline_has_one_local_lookahead(self):
         self.exercise(EXACT)
 
-    def exercise_download_recovery(self, look_ahead):
+    def test_persistent_file_failure_allows_next_batch_then_resume_uploads_only_the_held_file(self):
+        from pathlib import Path
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
+        first, next_batch = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21]]
+        self.save_plan([first, next_batch])
+        rows, prepared, sent = {}, [], []
+        unavailable = True
+        def prepare(project, batch, folder, automatic, stop_event, progress, **kwargs):
+            prepared.append(batch["id"])
+            state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(project.root, project.config,
+                [batch["tile"]], batch["start"], batch["end"], run_id=batch["id"], run_dir=folder))
+            state.preflight_ok = True
+            runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(state.run_id,batch["tile"],"mosaic","success"))
+            return state
+        def publish(project, batch, files, progress):
+            key = batch["id"]
+            sent.append(key)
+            path, (_, sources) = next(iter(files.items()))
+            parked = key == first["id"] and unavailable
+            rows[key] = dict(asset_id=key, local_file=str(path), sha256="abc", receipt={"sources":sources},
+                             state="TRANSFER_RETRY" if parked else "VERIFIED")
+            return runner.engine.AutomationStageResult(key, batch["tile"], "upload", "warning" if parked else "success",
+                                                       return_code=2 if parked else 0)
+        with ExitStack() as stack:
+            for module, attribute, replacement in [
+                (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                (runner, "storage_problem", lambda *_:""), (runner, "execute_batch", prepare),
+                (runner, "cloud_rows", lambda _:list(rows.values())), (overlap, "reconcile", mock.Mock()),
+                (lookahead, "files_for_batch", lambda p,b,d:{Path(d)/"file.tif":("abc",b["expected"])}),
+                (lookahead, "publish", publish)]:
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            partial = runner.run(self.project, threading.Event())
+            self.assertEqual([b["state"] for b in partial["batches"]], ["upload_retry_pending", "ee_verified"])
+            self.assertEqual(sent, [first["id"], next_batch["id"], first["id"]])
+            self.assertEqual(partial["pipeline"]["pending_batches"], 0)
+            self.assertEqual(partial["pipeline"]["state"], "attention")
+            unavailable = False
+            completed = runner.run(self.project, threading.Event())
+            self.assertEqual(completed["pipeline"]["state"], "complete")
+            self.assertEqual(sent[-1], first["id"])
+            self.assertEqual(len(sent), 4)
+            self.assertEqual(prepared, [first["id"], next_batch["id"]])
+
+    def exercise_download_recovery(self, look_ahead, interrupted_stream=False):
         from swotflow_lite import statistics
         self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead)
         batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
         first, healthy, last = (b["id"] for b in batches)
+        if interrupted_stream:
+            batches[0]["local_finish_pending"] = True
         self.save_plan(batches)
         attempts, published, rows = [], [], []
         def prepare(project, batch, folder, automatic, stop, progress, *, on_mosaic_ready=None):
@@ -142,6 +187,9 @@ class SchedulerTests(unittest.TestCase):
 
     def test_prepare_only_recovers_after_healthy_batches_without_cloud(self):
         self.exercise_download_recovery(False)
+
+    def test_resuming_an_interrupted_stream_in_prepare_only_mode_keeps_other_windows_moving(self):
+        self.exercise_download_recovery(False, interrupted_stream=True)
 
     def test_read_failure_retains_source_without_redownloading_same_bytes_in_a_loop(self):
         from swotflow_lite.download_recovery import batch_attempts, pending_source

@@ -246,11 +246,16 @@ class LiteReviewTests(unittest.TestCase):
         folder.mkdir(parents=True);(folder/'automation_run.json').write_text('{}',encoding='utf-8')
         saved=SimpleNamespace(stage_results=[SimpleNamespace(stage='mosaic',status='success')])
         result=SimpleNamespace(stopped=False,errors=[],preflight_ok=True,year_batches=[{'status':'complete'}])
+        receipts = []
+        def finish(*args, **kwargs):
+            receipts.append(dict(state="INGESTING", operation="task/one", receipt={"sources":batch["expected"]}))
+            return result
         with mock.patch.object(runner,'validate'), mock.patch.object(runner,'sync_and_cleanup'), \
              mock.patch.object(runner,'verified_sources',return_value={}), \
+             mock.patch.object(runner,'cloud_rows',side_effect=lambda _:receipts), \
              mock.patch.object(runner,'storage_problem',side_effect=AssertionError('must recover before storage headroom')) as storage, \
              mock.patch.object(runner.engine,'load_automation_run_state',return_value=saved), \
-             mock.patch.object(runner.engine,'run_automation',return_value=result) as run:
+             mock.patch.object(runner.engine,'run_automation',side_effect=finish) as run:
             outcome=runner.run(self.project,threading.Event())
         storage.assert_not_called()
         self.assertIs(run.call_args.kwargs['preflight_state'],saved)

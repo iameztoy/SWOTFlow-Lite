@@ -280,6 +280,18 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> MosaicConfig:
         selection = catalogue_selection(config.manifest_csv.parent, download_scope, mosaic_data.get("selection_scan_id", ""))
         if selection is not None:
             config.selection_scan_id, config.expected_sources = selection
+    recovery = data.get("automation", {}).get("lite_recovery_inputs")
+    if recovery is not None:
+        from swotflow.verification.pipeline import digest
+        full = config.expected_sources
+        if not full or digest(full) != data["automation"].get("lite_expected_sources_sha256"):
+            raise ValueError("Recovery requires the complete, unchanged NASA catalogue decision.")
+        wanted = set(recovery)
+        complete = {n: v for group in expected_mosaic_groups(full, config).values() if group.keys() <= wanted
+                    for n, v in group.items()}
+        if not complete or complete.keys() != wanted:
+            raise ValueError("Recovery can select only entire planned NASA mosaic groups.")
+        config.expected_sources = complete
     return config
 
 

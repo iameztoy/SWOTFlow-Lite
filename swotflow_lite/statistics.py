@@ -94,7 +94,9 @@ def snapshot(project: object) -> dict:
         observed = lineage.get("observed_sources", {})
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
     cloud = cloud_rows(project)
+    from swotflow_lite.overlap import deferred_sources
     submitted = submitted_sources(cloud, groups)
+    deferred = deferred_sources(cloud, groups)
     active = active_batches(plan, cloud) if plan else set()
     verified_groups = set()
     ingesting_groups = set()
@@ -109,13 +111,18 @@ def snapshot(project: object) -> dict:
     for position, batch in enumerate(plan.get("batches", []), 1):
         count = sum(represented.get(k) == v for k,v in batch["expected"].items())
         all_verified = bool(batch["expected"]) and count == len(batch["expected"])
-        checkpoint = observed_batch_checkpoint(batch, all_verified, represented, submitted, active)
+        checkpoint = observed_batch_checkpoint(batch, all_verified, represented, submitted, active, deferred)
         state, detail = checkpoint or (batch["state"], batch.get("detail", ""))
-        if state in {"download_pending", "source_read_pending"}:
-            download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
-                                  "end": batch["end"], "batch": batch["id"], "state": state}
-                                 for name in batch.get("unverified_sources", [])
-                                 if name in batch["expected"] and represented.get(name) != batch["expected"][name])
+        if state not in {"ee_verified", "ee_pending"}:
+            states = {"download":"download_pending", "extract":"source_read_pending", "mosaic":"mosaic_pending"}
+            holds = [(states[stage], names) for stage, names in batch.get("local_holds", {}).items() if stage in states]
+            if not holds and state in states.values():
+                holds = [(state, batch.get("unverified_sources", []))]
+            for kind, names in holds:
+                download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
+                                      "end": batch["end"], "batch": batch["id"], "state": kind}
+                                     for name in sorted(set(names))
+                                     if name in batch["expected"] and represented.get(name) != batch["expected"][name])
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),
                      "mosaics":batch.get("groups",0), "source_gib":round(batch.get("source_bytes",0)/2**30,3), "id": batch["id"], "tile": batch["tile"], "start": batch["start"], "end": batch["end"],
                      "source_tiles":batch_tiles(batch), "grouping":batch.get('grouping_mode',EXACT),
@@ -129,6 +136,9 @@ def snapshot(project: object) -> dict:
                "Lite batches awaiting NASA download recovery":str(sum(b["state"] == "download_pending" for b in rows)),
                "Lite named files awaiting NASA download recovery":str(sum(r["state"] == "download_pending" for r in download_gaps)),
                "Lite named inputs awaiting extraction review":str(sum(r["state"] == "source_read_pending" for r in download_gaps)),
+               "Lite named inputs in held mosaics":str(sum(r["state"] == "mosaic_pending" for r in download_gaps)),
+               "Lite mosaics awaiting bucket transfer retry":str(sum(r["state"] == "TRANSFER_RETRY" for r in cloud)),
+               "Lite mosaics waiting locally for staging capacity":str(sum(r["state"] == "WAITING_CAP" or r.get("capacity_pending", False) for r in cloud)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":checked_pipeline_state(plan.get('pipeline',{}).get('state','sequential'), rows),

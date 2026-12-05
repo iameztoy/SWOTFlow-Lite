@@ -72,7 +72,7 @@ class CloudJournal:
             db.commit()
     def live_bytes(self, bucket):
         with self.connection() as db:
-            return db.execute("SELECT COALESCE(SUM(size),0) FROM uploads WHERE bucket=? AND deleted_at IS NULL", (bucket,)).fetchone()[0]
+            return db.execute("SELECT COALESCE(SUM(size),0) FROM uploads WHERE bucket=? AND deleted_at IS NULL AND state<>'WAITING_CAP'", (bucket,)).fetchone()[0]
 
     def other_pending_reference(self, row):
         with self.connection() as db:
@@ -101,6 +101,7 @@ def cloud_metrics(report_path, destination=""):
         "Cloud failed / blocked (retained)": str(sum(r["state"] in {"FAILED", "BLOCKED"} for r in rows)),
         "Cloud staging copies removed": str(sum(bool(r.get("deleted_at")) for r in rows)),
         "Cloud released to local retry (awaiting ingestion)": str(sum(r["state"] == "LOCAL_RETRY" for r in rows)),
+        "Cloud interrupted transfers awaiting retry": str(sum(r["state"] == "TRANSFER_RETRY" for r in rows)),
         "Cloud recorded staging GiB (excludes soft delete)": f"{sum(r['size'] for r in rows if r.get('generation') and not r.get('deleted_at')) / 2**30:.3f}",
-        "Cloud reserved GiB (includes pending transfers)": f"{sum(r['size'] for r in rows if not r.get('deleted_at')) / 2**30:.3f}",
+        "Cloud reserved GiB (includes pending transfers)": f"{sum(r['size'] for r in rows if not r.get('deleted_at') and r['state'] != 'WAITING_CAP') / 2**30:.3f}",
     }

@@ -39,6 +39,9 @@ def group_config(project: object, batch: dict, folder: Path, automatic: bool) ->
     # Raw/extracted cleanup is explicitly member-scoped below. Do not mistake the
     # output's N/S hemisphere token for a source latitude-band tile.
     config['automation']['yearly_batch'] = False
+    if batch.get("local_holds") or batch.get("unverified_sources"):
+        from swotflow.verification.pipeline import digest
+        config["automation"]["lite_reuse_complete_mosaics"] = digest(batch["expected"])
     return config
 
 

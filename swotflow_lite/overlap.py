@@ -37,6 +37,15 @@ def submitted_sources(rows: list[dict], groups=None) -> dict:
             for name, checksum in row["receipt"]["sources"].items()}
 
 
+def deferred_sources(rows, groups):
+    """Only matching groups with a known, isolated failure can release the publisher."""
+    from swotflow.earthengine.cloud.recovery import independent_upload
+    return {name: checksum for row in rows
+            if independent_upload(row)
+            and groups.matches(row["receipt"]["sources"]) is True
+            for name, checksum in row["receipt"]["sources"].items()}
+
+
 def covered_by_task(batch: dict, represented: dict, inflight: dict) -> bool:
     return bool(batch["expected"]) and all(represented.get(k) == v or inflight.get(k) == v
                                            for k, v in batch["expected"].items())
@@ -49,7 +58,7 @@ def active_batches(plan: dict, rows: list[dict]) -> set[str]:
 
 
 def observed_batch_checkpoint(batch: dict, verified: bool, represented: dict, inflight: dict,
-                              active: set[str]) -> tuple[str, str] | None:
+                              active: set[str], deferred=None) -> tuple[str, str] | None:
     """Project the latest source and task evidence onto a saved EE checkpoint."""
     if batch.get("local_finish_pending"):
         return None  # The producer still owns the local stage checkpoint.
@@ -57,6 +66,9 @@ def observed_batch_checkpoint(batch: dict, verified: bool, represented: dict, in
         return "ee_verified", "All preferred sources have matching confirmed EE provenance."
     if covered_by_task(batch, represented, inflight):
         return "ee_pending", "Saved EE tasks cover the outstanding sources. Verification is pending."
+    if deferred and all(represented.get(n) == v or inflight.get(n) == v or deferred.get(n) == v
+                        for n, v in batch["expected"].items()):
+        return "upload_retry_pending", "Cloud receipts identify files waiting for transfer, capacity or ingestion recovery."
     if batch["state"] == "ee_verified" or (batch["state"] == "ee_pending" and batch["id"] not in active):
         return "attention", "Full EE coverage is unconfirmed. Review this batch's Cloud receipts before retrying."
     return None
@@ -113,15 +125,17 @@ def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, lis
         raise ValueError("Conflicting source ownership in EE; retain files and review before continuing.")
     confirmed = set() if on_verified else None
     inflight = submitted_sources(rows, groups)
+    deferred = deferred_sources(rows, groups)
     active = active_batches(plan, rows)
     for batch in plan["batches"]:
-        checkpoint = observed_batch_checkpoint(batch, runner.batch_verified(batch, represented), represented, inflight, active)
+        checkpoint = observed_batch_checkpoint(batch, runner.batch_verified(batch, represented), represented, inflight, active, deferred)
         if checkpoint is None:
             continue
         state, detail = checkpoint
         batch.update(state=state, detail=detail)
         if state in {"ee_verified", "ee_pending"}:
             batch.pop("unverified_sources", None)
+            batch.pop("local_holds", None)
         if state == "ee_verified" and confirmed is not None:
             confirmed.add(batch["id"])
     pipeline = plan.setdefault("pipeline", {})
@@ -151,11 +165,19 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
         reconcile(project, progress, context=context)
         _, rows = refresh(project, plan, **watch)
         pending = active_batches(plan, rows) - ({current} if current else set())
-        if not pending or (not drain and len(pending) < limit):
+        operations = [row for row in rows if row["state"] == "INGESTING" and row.get("operation")]
+        polling = active_batches(plan, operations) & pending
+        if not pending or (not drain and len(polling) < limit):
             plan["pipeline"].update(state="ready", detail="")
             write_json(project.root/"00_logs/lite_plan.json", plan)
             return True
-        detail = f"Waiting for {len(pending)} unfinished EE ingestion batches; prepared files and provenance retained."
+        if not polling:
+            detail = "Saved Cloud transfers have no EE operation to poll. Resume their recorded uploads."
+            plan["pipeline"].update(state="attention", detail=detail)
+            write_json(project.root/"00_logs/lite_plan.json", plan)
+            progress(detail)
+            return False
+        detail = f"Waiting for {len(polling)} batches with active EE operations. Prepared files and provenance retained."
         if not announced:
             progress(detail); announced = True
         plan["pipeline"].update(state="waiting_for_ee", detail=detail)

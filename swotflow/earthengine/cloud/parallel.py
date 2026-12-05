@@ -8,7 +8,7 @@ from queue import SimpleQueue, Empty
 import time
 
 from swotflow.earthengine.cloud.journal import utc
-from swotflow.earthengine.cloud.transport import CloudHTTPError, CloudServiceError
+from swotflow.earthengine.cloud.transport import CloudHTTPError, CloudServiceError, transient_transfer_error
 
 
 def run_parallel(worker, items, deadline):
@@ -22,6 +22,7 @@ def run_parallel(worker, items, deadline):
     futures = {}
     events = SimpleQueue()
     attempts = {}
+    retry_limits = {}
     retry_after = {}
     worker._transfers_in_flight = set()
     limit = worker.cloud.concurrent_uploads
@@ -36,14 +37,14 @@ def run_parallel(worker, items, deadline):
 
     def eligible(row, phase):
         key = (row["asset_id"], phase)
-        return attempts.get(key, 0) < retries and time.monotonic() >= retry_after.get(key, 0)
+        return attempts.get(key, 0) < retry_limits.get(key, retries) and time.monotonic() >= retry_after.get(key, 0)
 
     def fits(item, free_bytes):
         if item.local_file.stat().st_size <= free_bytes:
             return True
         if item.asset_id in worker._journal_asset_ids:
             row = worker.journal.get(item.asset_id)
-            return row is not None and row["state"] != "LOCAL_RETRY" and not row.get("deleted_at")
+            return row is not None and row["state"] not in {"LOCAL_RETRY", "WAITING_CAP"} and not row.get("deleted_at")
         return False
 
     def failure(row, phase, exc):
@@ -53,9 +54,21 @@ def run_parallel(worker, items, deadline):
             row.update(state="BLOCKED", error=str(exc))
         else:
             attempts[key] = attempts.get(key, 0) + 1
-            retry_after[key] = time.monotonic() + worker.config.upload.retry_wait_seconds
+            delay = worker.config.upload.retry_wait_seconds
+            isolated = worker.continue_transfers and phase == "transfer" and transient_transfer_error(exc)
+            if isolated:
+                # Count the interrupted attempts across restarts without logging bearer URLs.
+                row["transfer_interruptions"] = row.get("transfer_interruptions", 0) + 1
+                delay = min(30, delay * attempts[key])
+                if attempts[key] >= max(3, retries):
+                    row.update(state="TRANSFER_RETRY", deferred_at=utc())
+            retry_after[key] = time.monotonic() + delay
             row["error"] = (str(exc) if isinstance(exc, (CloudHTTPError, CloudServiceError)) else
                             f"Cloud attempt interrupted ({type(exc).__name__}); retained for resumable retry.")
+            if isolated and row["state"] != "TRANSFER_RETRY":
+                retry_limits[key] = max(3, retries)
+            elif not isolated:
+                retry_limits.pop(key, None)
         worker.save(row)
         worker.logger.warning("%s: %s", row["asset_id"], row["error"])
         halted = halted or worker.config.upload.fail_fast
@@ -151,10 +164,10 @@ def run_parallel(worker, items, deadline):
                     break
                 row = candidates.pop(0) if candidates else None
                 if row is None:
-                    if not remaining or (stream is not None and new_slots <= 0):
+                    if not remaining or ((stream is not None or worker.continue_transfers) and new_slots <= 0):
                         break
                     index = 0
-                    if stream is not None:
+                    if stream is not None or worker.continue_transfers:
                         free_bytes = worker.cloud.staging_limit_gib * 2**30 - worker.journal.live_bytes(worker.cloud.bucket)
                         # Keep a large TIFF on disk; a later ready group can fit in the meantime.
                         index = next((i for i, candidate in enumerate(remaining) if fits(candidate, free_bytes)), None)
@@ -163,7 +176,7 @@ def run_parallel(worker, items, deadline):
                             break
                     item = remaining[index]
                     old = worker.journal.get(item.asset_id)
-                    if (old is None or old["state"] == "LOCAL_RETRY") and worker.journal.live_bytes(worker.cloud.bucket) + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
+                    if (old is None or old["state"] in {"LOCAL_RETRY", "WAITING_CAP"}) and worker.journal.live_bytes(worker.cloud.bucket) + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
                         if not futures and not active:
                             worker.logger.warning(worker.staging_cap_message(item))
                         break
@@ -198,16 +211,26 @@ def run_parallel(worker, items, deadline):
                 break
             monitorable = any(r["state"] == "INGESTING" and r.get("operation") for r in pending)
             active_now = sum(r["state"] in {"INGESTING", "SUBMITTING"} for r in pending)
-            retryable = any(r["state"] in {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING"} and
-                            (r["state"] != "STAGED" or active_now < max_tasks) and
-                            attempts.get((r["asset_id"], "transfer" if r["state"] in {"PREPARED", "TRANSFERRING"} else "submit"), 0) < retries
-                            for r in pending)
+            retryable = False
+            for row in pending:
+                key = (row["asset_id"], "transfer" if row["state"] in {"PREPARED", "TRANSFERRING"} else "submit")
+                if (row["state"] in {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING"}
+                        and (row["state"] != "STAGED" or active_now < max_tasks)
+                        and attempts.get(key, 0) < retry_limits.get(key, retries)):
+                    retryable = True
+                    break
             if not monitorable and not retryable:
                 if waiting_for_bytes and not closed:
                     stream.wait(min(poll, 1))
                     continue
                 if waiting_for_bytes:
                     worker.logger.warning(worker.staging_cap_message(remaining[0]))
+                    if worker.continue_transfers:
+                        # These TIFFs have no spare reservation. Keep them on disk and admit
+                        # smaller independent groups in later windows under the same cap.
+                        for item in remaining:
+                            worker.prepare(item, wait_for_capacity=True)
+                        remaining.clear()
                 worker.logger.warning("Cloud queue/cap requires review; pending or failed copies retained for Resume.")
                 break
             time.sleep(min(poll, 1))

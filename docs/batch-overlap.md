@@ -1,4 +1,4 @@
-# Batch overlap and worker tuning — v0.14.2
+# Batch overlap and worker tuning — v0.14.3
 
 In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
 
@@ -19,6 +19,10 @@ In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud u
 Ready TIFFs wait on local disk when a limit is reached. The configured staging cap (3 GiB by default) includes reserved and uploaded bytes. The streaming queue can reserve one extra TIFF beyond the configured EE slots, subject to the byte cap. Following verified ingestion, the publisher can remove the matching bucket generation and reuse the space. The next batch can prepare during these transfers. Network speed, local preparation and EE scheduling determine the actual gap between submissions.
 
 Statistics → Tiles and dates → Processing batches lists ingesting and verified mosaics separately from the local stage. Stop ends new admissions while active transfers settle. Resume checks recorded operations and completes outstanding local stages and cleanup, including when EE has already verified the full batch.
+
+When an individual NASA input fails to download or extract, its entire date/pass mosaic waits. Other complete mosaic groups in the same window can finish. Lite retries missing downloads once after the other windows. Statistics lists the affected originals under Files and lineage. A catalogue change or a conflicting source receipt requires review before publication.
+
+A temporary bucket transfer gets at least three attempts. Independent files continue, and a catch-up pass reuses the saved transfer session. A TIFF that cannot fit under the staging cap waits on disk. A matching Earth Engine ingestion receipt is still required for final mosaic cleanup.
 
 ## Worker controls
 

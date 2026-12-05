@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.14.2 - Google Cloud Upload setup
+# SWOTFlow Lite v0.14.3 - Google Cloud Upload setup
 
 This guide is for the first-time setup of the optional Cloud Upload route. You prepare mosaics locally as before. SWOTFlow stages each TIFF in your private Cloud Storage bucket, starts an ordinary Earth Engine image ingestion, verifies the resulting asset and its metadata, then optionally removes the staging copy. It does not create a cloud-backed external image or change the mosaic projection.
 

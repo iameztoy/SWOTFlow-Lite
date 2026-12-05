@@ -1,5 +1,11 @@
 # Release history
 
+## 0.14.3 - 5 December 2026
+
+- When a preferred NASA download, extraction or mosaic fails for an identified file, Lite can finish independent date/pass groups inside the same window. It retains the full catalogue decision, records the affected filenames, and reuses complete verified outputs on Resume.
+- Automatic Cloud uploads give transient transfer errors at least three attempts, with a short backoff. Independent mosaics continue while a file waits for recovery or staging capacity. A bounded catch-up uses saved transfer sessions and Earth Engine request IDs. Statistics distinguishes pending files from confirmed Earth Engine coverage.
+- One-batch lookahead saves local completion independently of the preceding upload. Resume also recognises locally completed grouped windows from earlier versions after validating their outputs and cleanup checkpoints.
+
 ## 0.14.2 - 4 December 2026
 
 - Cloud can send cycle and pass IDs as numbers to Earth Engine collections that require FLOAT64. New projects use the existing three-digit text format by default. Both formats keep the original filenames and source history.

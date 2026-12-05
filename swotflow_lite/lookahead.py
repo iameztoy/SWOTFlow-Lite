@@ -15,8 +15,11 @@ from swotflow.processing.mosaic import parse_config as mosaic_config
 def local_config(project, batch, folder):
     if project.config["mosaic"]["grouping_mode"] == HEMISPHERE:
         return group_config(project, batch, folder, False)
-    return runner.engine.build_tile_config_dict(project.config, batch["tile"], folder,
+    config = runner.engine.build_tile_config_dict(project.config, batch["tile"], folder,
         start_date=batch["start"], end_date=batch["end"], include_upload=False)
+    for section in ("download", "processing"):
+        config[section].update(acquisition_start_date=batch["start"], acquisition_end_date=batch["end"])
+    return config
 
 
 def files_for_batch(project, batch, folder):
@@ -32,7 +35,7 @@ def publish(project, batch, files, progress, *, preceding=None):
     """The sole Cloud writer uses the existing admission, verification and cleanup rules."""
     started = runner.engine.now_text()
     try:
-        if preceding is not None and preceding.result().return_code:
+        if preceding is not None and preceding.result().status == "failed":
             raise ValueError("The previous Cloud handoff needs review. Ready local mosaics are retained.")
         with upload_lock(Path(project.config["artifacts"]["report_csv"]).parent):
             worker = runner.make_cloud_worker(project)
@@ -47,9 +50,43 @@ def publish(project, batch, files, progress, *, preceding=None):
         code = 1
         message = f"Cloud handoff requires review: {exc}"
     result = runner.engine.AutomationStageResult(batch["id"], batch["tile"], "upload",
-        "success" if code == 0 else "failed", started, runner.engine.now_text(), return_code=code, message=message)
+        "success" if code == 0 else "warning" if code == 2 else "failed",
+        started, runner.engine.now_text(), return_code=code, message=message)
     progress(f"{batch['tile']} / upload: {message}")
     return result
+
+
+def retry_deferred_transfers(project, plan, stop, progress):
+    """One bounded catch-up after independent work; reuse the exact TIFF and session."""
+    groups = runner.project_groups(project, plan)
+    from swotflow.earthengine.cloud.recovery import independent_upload
+    receipts = [row for row in runner.cloud_rows(project) if independent_upload(row) and row.get("ee_file_failure") != "image"
+                and groups.matches(row["receipt"]["sources"]) is True]
+    cap = float(project.config.get("cloud_upload", {}).get("staging_limit_gib", 3)) * 2**30
+    receipts = [r for r in receipts if r["state"] != "WAITING_CAP" or r["size"] <= cap]
+    if not receipts:
+        return True
+    owners = {name: b["id"] for b in plan["batches"] for name in b["expected"]}
+    pending = {}
+    for row in receipts:
+        source = row["receipt"]["sources"]
+        pending.setdefault(owners[next(iter(source))], {})[Path(row["local_file"])] = (row["sha256"], source)
+    for batch in plan["batches"]:
+        files = pending.get(batch["id"])
+        if not files:
+            continue
+        if stop.is_set():
+            return False
+        progress(f"{batch['tile']}: retrying {len(files)} retained bucket transfer(s).")
+        result = publish(project, batch, files, progress)
+        folder = batch.get("run_dir")
+        if folder and (path := Path(folder) / "automation_run.json").is_file():
+            checkpoint = runner.engine.load_automation_run_state(path)
+            result.run_id = checkpoint.run_id
+            runner.engine.append_stage_result(checkpoint, result)
+        if result.status == "failed":
+            return False
+    return True
 
 
 def run_pipeline(project, plan, stop, progress, meter):
@@ -66,6 +103,7 @@ def run_pipeline(project, plan, stop, progress, meter):
     def record(batch, state, detail):
         if state in {"locally_ready", "cloud_uploading"}:
             batch.pop("unverified_sources", None)
+            batch.pop("local_holds", None)
         if state in {"running", "locally_ready", "cloud_uploading"}:
             pipeline.update(state="running", detail="One batch ahead on local disk.")
         batch.update(state=state, detail=detail)
@@ -84,9 +122,16 @@ def run_pipeline(project, plan, stop, progress, meter):
         runner.engine.append_stage_result(checkpoint, result)
         represented, rows = overlap.refresh(project, plan, **watch)
         if previous.get("local_finish_pending") or stop.is_set():
-            return not result.return_code or stop.is_set()
-        if result.return_code or not (runner.batch_verified(previous, represented)
-                                     or overlap.submitted(previous, represented, rows)):
+            return result.status != "failed" or stop.is_set()
+        from swotflow_lite.partial_batch import available_groups
+        wanted = previous["expected"]
+        if previous.get("local_holds"):
+            wanted = {name: v for g in available_groups(previous).values() for name, v in g.items()}
+        groups = runner.project_groups(project, plan)
+        inflight = overlap.submitted_sources(rows, groups)
+        deferred = overlap.deferred_sources(rows, groups)
+        if result.status == "failed" or not all(represented.get(n) == v or inflight.get(n) == v or deferred.get(n) == v
+                                                for n, v in wanted.items()):
             record(previous, "attention", result.message + " Check the Cloud queue and Resume with retained files.")
             return False
         return True
@@ -112,6 +157,9 @@ def run_pipeline(project, plan, stop, progress, meter):
         try:
             for number, batch, retry in batch_attempts(batches):
                 if stop.is_set():
+                    break
+                if retry and active and active[0]["id"] == batch["id"] and not settle():
+                    outcome = "attention"
                     break
                 if not batch.get("local_finish_pending") and (
                         runner.batch_verified(batch, represented) or overlap.submitted(batch, represented, rows)):
@@ -156,7 +204,16 @@ def run_pipeline(project, plan, stop, progress, meter):
                 try:
                     # A mosaic checkpoint alone does not establish that local cleanup finished.
                     # Run the local engine through its saved stages unless a full ready handoff exists.
-                    if legacy or batch.get("local_finish_pending") or batch["state"] not in {"locally_ready", "cloud_uploading", "ee_pending"} or not local_done:
+                    ready = (batch["state"] in {"locally_ready", "cloud_uploading", "ee_pending", "upload_retry_pending"}
+                             and not batch.get("local_finish_pending"))
+                    frozen_files = None
+                    if not ready and grouped and local_done and runner.finished_group_local_stages(folder, batch, project):
+                        try:
+                            frozen_files = files_for_batch(project, batch, folder)
+                            ready = True
+                        except ValueError:
+                            pass  # Re-enter the standard verified stages to recover missing local outputs.
+                    if legacy or not (ready and local_done):
                         record(batch, "running", "Preparing locally from the saved plan.")
                         state = runner.execute_batch(project, batch, folder, legacy, stop, progress,
                                                      **({} if legacy else {"on_mosaic_ready": mosaic_ready}))
@@ -167,9 +224,23 @@ def run_pipeline(project, plan, stop, progress, meter):
                         deferred = pending_source(state, batch, retry)
                         if deferred:
                             record(batch, *deferred)
-                            if active and active[1].done() and not settle():
+                            from swotflow_lite.partial_batch import prepare_siblings
+                            independent = prepare_siblings(project, batch, state, folder, stop, progress)
+                            if stream is not None:
+                                stream.finish(independent)
+                            if not settle():
                                 outcome = "attention"
                                 break
+                            if stream is not None:
+                                active, streaming_job = streaming_job, None
+                                stream = None
+                            elif independent and not stop.is_set():
+                                if not overlap.wait_for_room(project, plan, stop, progress, current=batch["id"], **watch):
+                                    outcome = pipeline["state"]
+                                    break
+                                active = (batch, pool.submit(publish, project, batch, independent, progress))
+                            batch.pop("local_finish_pending", None)
+                            record(batch, *deferred)
                             continue
                         if state.errors or not state.preflight_ok or any(
                                 item.get("status") not in {"complete", "upload_pending"} for item in state.year_batches):
@@ -179,15 +250,16 @@ def run_pipeline(project, plan, stop, progress, meter):
                             if not (runner.batch_verified(batch, represented) or overlap.submitted(batch, represented, rows)):
                                 raise ValueError("Earlier automatic run still has unresolved uploads.")
                             continue
-                    files = files_for_batch(project, batch, folder)
+                    files = frozen_files if frozen_files is not None else files_for_batch(project, batch, folder)
                     if stream is not None:
                         stream.finish(files)
+                        batch.pop("local_finish_pending", None)
+                        record(batch, "locally_ready", "Local processing and source checks finished.")
                         if not settle():
                             outcome = "attention"
                             break
                         active, streaming_job = streaming_job, None
                         stream = None
-                        batch.pop("local_finish_pending", None)
                         record(batch, "cloud_uploading", "Local checks complete. The Cloud worker is draining ready mosaics.")
                         if project.config["lite"]["cleanup_mosaics"]:
                             runner.cleanup_verified_mosaics(project, keep_batch=batch, plan=plan)
@@ -232,6 +304,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                 outcome = "attention"
         if stop.is_set() and outcome != "attention":
             outcome = "paused"
+        if outcome == "running" and not retry_deferred_transfers(project, plan, stop, progress):
+            outcome = "paused" if stop.is_set() else "attention"
         if outcome == "running":
             if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                 runner.sync_and_cleanup(project, progress)

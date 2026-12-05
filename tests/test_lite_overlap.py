@@ -108,6 +108,21 @@ class OverlapTests(unittest.TestCase):
             self.assertFalse(overlap.wait_for_room(self.project,plan,stop,lambda _:None,drain=True))
         self.assertEqual(plan['pipeline']['state'],'verification_pending')
 
+    def test_interrupted_upload_does_not_consume_a_remote_wait_slot(self):
+        self.automatic()
+        self.config['lite']['max_pending_batches'] = 1
+        batch = self.batch()
+        plan = self.save_plan([batch])
+        row = dict(self.row(batch, 'TRANSFERRING'), operation='')
+        stop = threading.Event()
+        with mock.patch.object(overlap, 'reconcile'), mock.patch.object(runner, 'cloud_rows', return_value=[row]), \
+             mock.patch.object(runner, 'verified_source_evidence', return_value=({}, [])), \
+             mock.patch.object(stop, 'wait', side_effect=AssertionError('No remote operation can advance')):
+            self.assertTrue(overlap.wait_for_room(self.project, plan, stop, lambda _: None))
+            self.assertFalse(overlap.wait_for_room(self.project, plan, stop, lambda _: None, drain=True))
+        self.assertEqual(plan['pipeline']['state'], 'attention')
+        self.assertEqual(row['state'], 'TRANSFERRING')
+
     def test_failed_task_is_attention_not_complete_and_statistics_keeps_gap(self):
         self.automatic();batch=self.batch(state='ee_pending');plan=self.save_plan([batch])
         plan["pipeline"] = {"state":"verification_pending"}

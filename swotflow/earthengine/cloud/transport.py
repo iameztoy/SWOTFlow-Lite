@@ -17,6 +17,15 @@ class CloudServiceError(RuntimeError):
     """Actionable service diagnostics without bearer URLs or credential values."""
 
 
+class TransferInterrupted(RuntimeError):
+    """A resumable network failure. Messages must never contain a session URL."""
+
+
+def transient_transfer_error(error):
+    return (isinstance(error, (TransferInterrupted, ConnectionError, TimeoutError))
+            or isinstance(error, CloudHTTPError) and (error.status in {408, 429} or 500 <= error.status < 600))
+
+
 def safe_service_message(error):
     text = re.sub(r"https?://[^\s]+", "[URL omitted]", str(error))
     sensitive = re.search(r"(?i)authorization|access_token|refresh_token|password|upload_id", text)
@@ -50,7 +59,7 @@ class GoogleTransport:
             return self.http.request(method, url, timeout=(30, 180), allow_redirects=False, **kwargs)
         except requests.RequestException:
             # Requests exceptions include bearer session URLs; never propagate/log them.
-            raise RuntimeError(f"{action}: network interruption; resume the saved queue.") from None
+            raise TransferInterrupted(f"{action}: network interruption; resume the saved queue.") from None
 
     def bucket_info(self):
         r = self.request("GET", f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}", action="Read bucket")
@@ -111,7 +120,7 @@ class GoogleTransport:
     def _upload_new(self, row, path, secrets, progress):
         """Start a generation-guarded SDK upload and checkpoint its resumable session."""
         from google.api_core.exceptions import GoogleAPIError
-        from google.auth.exceptions import GoogleAuthError
+        from google.auth.exceptions import GoogleAuthError, TransportError
         from google.cloud import storage
 
         def checkpoint(response, **kwargs):
@@ -146,7 +155,13 @@ class GoogleTransport:
             code = getattr(exc, "code", None)
             if isinstance(code, int):
                 raise CloudHTTPError("Upload mosaic", code) from None
-            raise RuntimeError("Storage SDK transfer interrupted. Resume the saved queue.") from None
+            if isinstance(exc, TransportError):
+                raise TransferInterrupted("Storage connection interrupted during authorization.") from None
+            if isinstance(exc, GoogleAuthError):
+                raise CloudServiceError("Storage authentication failed. Check the Google sign-in.") from None
+            if isinstance(exc, requests.RequestException):
+                raise TransferInterrupted("Storage SDK transfer interrupted. Resume the saved queue.") from None
+            raise CloudServiceError("Storage SDK returned an unclassified error. Review the saved transfer.") from None
         finally:
             hooks.remove(checkpoint)
         # The SDK replaces the blob properties with Google's final object receipt.
@@ -205,7 +220,7 @@ class GoogleTransport:
                 if not offset < acknowledged <= end + 1:
                     raise ValueError("Unexpected server upload offset; resume will reconcile it.")
                 offset = acknowledged; stream.seek(offset); progress(offset)
-        raise RuntimeError("Transfer finished without a verified final object response; resume will reconcile it.")
+        raise TransferInterrupted("Transfer finished without a verified final object response; resume will reconcile it.")
 
     def delete(self, row):
         obj = self.object(row)

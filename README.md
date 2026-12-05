@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.14.2
+# SWOTFlow Lite v0.14.3
 
 Use **Check for updates…** at the top right to install a published Lite release. Older ZIP installations can enable this once with the release's **Enable_Lite_Updates.pyz**.
 

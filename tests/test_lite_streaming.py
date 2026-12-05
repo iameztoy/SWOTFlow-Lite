@@ -58,6 +58,122 @@ class StreamingTests(unittest.TestCase):
             db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES (?,?,?,?)",
                        (proof["path"], proof["stage"], "", json.dumps(proof)))
 
+    def test_one_interrupted_group_does_not_block_others_and_resumes_once(self):
+        from swotflow.earthengine.cloud.transport import CloudHTTPError
+        from swotflow.earthengine.cloud.journal import cloud_metrics
+        self.config.upload.retry_attempts = 1  # Existing projects keep this stored value.
+        self.config.upload.retry_wait_seconds = 0
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.transport.complete_after = 1
+        first, second = self.files
+        failed_requests = []
+        def sometimes_fails(row, path, *args):
+            if path == first[0] and len(failed_requests) < 3:
+                failed_requests.append((row["request_id"], row["secret_id"], row["object"]))
+                raise CloudHTTPError("Upload mosaic", 503)
+            return self.transport.upload(row, path, *args)
+        self.transport.upload_isolated = sometimes_fails
+        self.stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 2)
+        states = {Path(r["local_file"]):r["state"] for r in self.worker.rows()}
+        self.assertEqual(states, {first[0]:"TRANSFER_RETRY", second[0]:"VERIFIED"})
+        self.assertEqual(len(failed_requests), 3)
+        self.assertEqual(len(set(failed_requests)), 1)
+        self.assertTrue(first[0].is_file())
+        self.assertFalse(self.transport.objects)
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), first[0].stat().st_size)
+        self.assertEqual(cloud_metrics(self.worker.journal.path.parent/"upload_report.csv")["Cloud interrupted transfers awaiting retry"], "1")
+        # A completely unrelated handoff is allowed while the first TIFF is parked.
+        self.worker.ready_stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.prepared_files = {}
+        self.worker.ready_stream.finish({second[0]:second[1]})
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.worker.ready_stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.prepared_files = {}
+        self.worker.ready_stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(set(self.transport.requests), set(self.transport.operations))
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertIn(failed_requests[0][0], self.transport.requests)
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), 0)
+
+    def test_permission_error_is_not_a_parked_transfer(self):
+        from swotflow.earthengine.cloud.transport import CloudHTTPError
+        path, evidence = self.files[0]
+        self.config.upload.retry_attempts = 1
+        self.transport.upload_isolated = mock.Mock(side_effect=CloudHTTPError("Upload", 403))
+        self.stream.finish({path:evidence})
+        self.assertEqual(self.worker.run(), 1)
+        self.assertEqual(self.transport.upload_isolated.call_count, 1)
+        self.assertFalse(self.transport.requests)
+        self.assertEqual(self.worker.rows()[0]["state"], "TRANSFERRING")
+
+    def test_one_transfer_worker_recovers_on_second_attempt_with_saved_id(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        self.worker.cloud = replace(self.worker.cloud, concurrent_uploads=1)
+        self.config.upload.retry_attempts = 1
+        self.config.upload.retry_wait_seconds = 0
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.transport.complete_after = 1
+        self.worker.ready_stream = None
+        self.worker.prepared_files = dict(self.files)
+        ids = []
+        def transient(row, *args):
+            ids.append(row["request_id"])
+            if len(ids) == 1:
+                raise TransferInterrupted("connection interrupted")
+            return self.transport.upload(row, *args)
+        self.transport.upload_isolated = transient
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertFalse(self.transport.objects)
+
+    def test_oversized_tiff_waits_locally_and_smaller_group_ingests_under_cap(self):
+        first, second = self.files
+        path, (_, sources) = first
+        proof = self.worker.store.artifact(path)
+        path.write_bytes(b"large fixture" * 10)
+        proof.update(sha256=file_hash(path),size=path.stat().st_size)
+        self.store_proof(proof)
+        files = {path:(proof["sha256"], sources), second[0]:second[1]}
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.transport.complete_after = 1
+        self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=second[0].stat().st_size/2**30)
+        self.stream.finish(files)
+        self.assertEqual(self.worker.run(), 2)
+        rows = {Path(r["local_file"]):r for r in self.worker.rows()}
+        self.assertEqual(rows[path]["state"], "WAITING_CAP")
+        self.assertFalse(rows[path].get("generation") or rows[path].get("deleted_at"))
+        self.assertEqual(rows[second[0]]["state"], "VERIFIED")
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), 0)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=path.stat().st_size/2**30)
+        self.worker.prepared_files = {}
+        self.worker.ready_stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
+        self.worker.ready_stream.finish(files)
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertFalse(self.transport.objects)
+
+    def test_terminal_bad_tiff_releases_only_its_staging_and_other_group_finishes(self):
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.transport.complete_after = 1
+        poll = self.transport.operation
+        def terminal(operation):
+            if "_555_" in self.transport.operations[operation]["manifest"]["name"]:
+                return {"done":True, "error":{"code":3, "message":"Invalid GeoTIFF in staged input"}}
+            return poll(operation)
+        self.transport.operation = terminal
+        self.stream.finish(dict(self.files))
+        self.assertEqual(self.worker.run(), 2)
+        self.assertEqual(sorted(r["state"] for r in self.worker.rows()), ["LOCAL_RETRY", "VERIFIED"])
+        self.assertFalse(self.transport.objects)
+        self.assertTrue(all(path.is_file() for path, _ in self.files))
+        self.assertEqual(len(self.transport.requests), 2)
+
     def test_submits_before_next_mosaic_and_reuses_confirmed_files_on_resume(self):
         first, second = [p for p, _ in self.files]
         self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=first.stat().st_size/2**30)
@@ -166,9 +282,10 @@ class StreamingTests(unittest.TestCase):
         self.stream.notify(first.name)
         self.stream.notify(second.name)
         self.stream.finish({})
-        self.assertEqual(self.worker.run(), 1)
+        self.assertEqual(self.worker.run(), 2)
         rows = self.worker.rows()
-        self.assertEqual([(r["local_file"], r["state"]) for r in rows], [(str(second), "VERIFIED")])
+        self.assertEqual({r["local_file"]: r["state"] for r in rows}, {str(second):"VERIFIED", str(first):"WAITING_CAP"})
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), 0)
         self.assertEqual(len(self.transport.requests), 1)
         self.assertFalse(self.transport.objects)
         self.assertTrue(first.is_file())

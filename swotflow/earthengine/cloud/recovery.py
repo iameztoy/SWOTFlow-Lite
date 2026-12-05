@@ -5,10 +5,38 @@ from swotflow.earthengine.cloud.journal import utc
 from swotflow.verification.pipeline import artifact_current
 
 
+def ee_file_failure(error):
+    """Only a definitive operation result can establish an isolated ingestion error."""
+    if error.get("code") in {4, 10, 13, 14}:
+        return "temporary"
+    text = str(error.get("message", "")).lower()
+    if any(fragment in text for fragment in ("invalid geotiff", "invalid tiff", "corrupt tiff",
+            "corrupt geotiff", "unsupported tiff", "unable to decode", "cannot decode",
+            "unsupported sample format", "invalid geotransform")):
+        return "image"
+    return ""
+
+
+def independent_upload(row):
+    """Read the durable evidence for a file that can wait while other mosaics proceed."""
+    if row.get("manual_import"):
+        return False
+    if row["state"] == "WAITING_CAP":
+        return not any(row.get(k) for k in ("generation", "operation", "submitted_at"))
+    if row["state"] == "LOCAL_RETRY" and row.get("capacity_pending"):
+        return bool(row.get("deleted_at"))
+    if row["state"] == "TRANSFER_RETRY":
+        return not row.get("operation") and not row.get("submitted_at") and not row.get("deleted_at")
+    if row["state"] == "LOCAL_RETRY" and row.get("release_from") == "TRANSFER_RETRY":
+        return bool(row.get("deleted_at")) and not row.get("operation") and not row.get("submitted_at")
+    return (row["state"] in {"FAILED", "LOCAL_RETRY"} and bool(row.get("operation"))
+            and row.get("ee_file_failure") in {"temporary", "image"})
+
+
 def release_staging(worker, row: dict, *, absent_only: bool = False) -> bool:
     """Persist intent before DELETE, and record a local retry only after absence."""
     state = row["state"]
-    if state not in {"STAGED", "TRANSFERRING", "FAILED", "RELEASING_STAGING"}:
+    if state not in {"STAGED", "TRANSFERRING", "TRANSFER_RETRY", "FAILED", "RELEASING_STAGING"}:
         return False
     if not absent_only and not worker.cloud.delete_after_verification:
         return False
@@ -34,7 +62,7 @@ def release_staging(worker, row: dict, *, absent_only: bool = False) -> bool:
     obj = worker.transport.object(row)
     if absent_only and obj is not None:
         return False
-    if obj is None and state == "TRANSFERRING":
+    if obj is None and state in {"TRANSFERRING", "TRANSFER_RETRY"}:
         return False  # The resumable session may still contain useful partial bytes.
     if obj is not None:
         row["generation"] = worker.transport.check_object(row, obj)

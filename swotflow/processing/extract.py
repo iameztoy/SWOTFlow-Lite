@@ -132,6 +132,7 @@ class ExtractConfig:
     verification_run_id: str = ""
     acquisition_start_date: str = ""
     acquisition_end_date: str = ""
+    recovery_sources: Optional[List[str]] = None
 
 
 @dataclass
@@ -220,6 +221,7 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> ExtractConfig:
         verified_workflow=bool(data.get("download", {}).get("verified_downloads", False)),
         acquisition_start_date=acquisition_start,
         acquisition_end_date=acquisition_end,
+        recovery_sources=data.get("automation", {}).get("lite_recovery_inputs"),
     )
     validate_config(config)
     return config
@@ -302,8 +304,11 @@ def build_extraction_plan(config: ExtractConfig) -> ExtractPlan:
     selected: List[ExtractSource] = []
     unmatched: List[Path] = []
     parsed_years: set[int] = set()
+    wanted = None if config.recovery_sources is None else set(config.recovery_sources)
 
     for path in all_nc_files:
+        if wanted is not None and path.name not in wanted:
+            continue
         metadata = parse_filename(path)
         if metadata is None:
             unmatched.append(path)
@@ -423,37 +428,37 @@ def open_subdataset(nc_path: Path, variable_name: str, gdal: Any) -> Any:
     )
 
 
-def validate_georef(dataset: Any, label: str = "dataset") -> Tuple[Tuple[float, ...], str]:
+def validate_georef(dataset: Any, label: str = "dataset", *, error_type=RuntimeError) -> Tuple[Tuple[float, ...], str]:
     """Validate that GDAL preserved real georeferencing."""
     geotransform = dataset.GetGeoTransform(can_return_null=True)
     projection = dataset.GetProjectionRef()
     if geotransform is None:
-        raise RuntimeError(f"{label}: no geotransform found.")
+        raise error_type(f"{label}: no geotransform found.")
     if not projection:
-        raise RuntimeError(f"{label}: no projection found.")
+        raise error_type(f"{label}: no projection found.")
 
     try:
         geotransform_values = tuple(float(value) for value in geotransform)
     except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"{label}: invalid geotransform values: {geotransform}") from exc
+        raise error_type(f"{label}: invalid geotransform values: {geotransform}") from exc
     if len(geotransform_values) != 6 or not all(math.isfinite(value) for value in geotransform_values):
-        raise RuntimeError(f"{label}: invalid geotransform values: {geotransform}")
+        raise error_type(f"{label}: invalid geotransform values: {geotransform}")
 
     bad_geotransform = (
         geotransform_values == (0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
         or geotransform_values == (0.0, 1.0, 0.0, 0.0, 0.0, -1.0)
     )
     if bad_geotransform:
-        raise RuntimeError(f"{label}: default geotransform detected: {geotransform}")
+        raise error_type(f"{label}: default geotransform detected: {geotransform}")
 
     pixel_width = abs(geotransform_values[1])
     pixel_height = abs(geotransform_values[5])
     if pixel_width < 1e-12 or pixel_height < 1e-12:
-        raise RuntimeError(f"{label}: invalid pixel size in geotransform: {geotransform}")
+        raise error_type(f"{label}: invalid pixel size in geotransform: {geotransform}")
     if pixel_width > 1_000_000 or pixel_height > 1_000_000:
-        raise RuntimeError(f"{label}: unrealistic pixel size in geotransform: {geotransform}")
+        raise error_type(f"{label}: unrealistic pixel size in geotransform: {geotransform}")
     if abs(geotransform_values[0]) > 1e15 or abs(geotransform_values[3]) > 1e15:
-        raise RuntimeError(f"{label}: unrealistic origin in geotransform: {geotransform}")
+        raise error_type(f"{label}: unrealistic origin in geotransform: {geotransform}")
     return geotransform_values, projection
 
 
@@ -462,8 +467,8 @@ def build_two_band_vrt(nc_path: Path, gdal: Any) -> Tuple[Any, str]:
     wse_dataset = open_subdataset(nc_path, "wse", gdal)
     quality_dataset = open_subdataset(nc_path, "wse_qual", gdal)
 
-    validate_georef(wse_dataset, f"{nc_path.name} / wse")
-    validate_georef(quality_dataset, f"{nc_path.name} / wse_qual")
+    validate_georef(wse_dataset, f"{nc_path.name} / wse", error_type=SourceReadError)
+    validate_georef(quality_dataset, f"{nc_path.name} / wse_qual", error_type=SourceReadError)
 
     vrt_path = f"/vsimem/{nc_path.stem}.vrt"
     vrt_dataset = gdal.BuildVRT(vrt_path, [wse_dataset, quality_dataset], separate=True)

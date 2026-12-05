@@ -71,6 +71,20 @@ def batch_verified(batch: dict, represented: dict) -> bool:
     return bool(batch["expected"]) and all(represented.get(k) == v for k, v in batch["expected"].items())
 
 
+def finished_group_local_stages(folder, batch, project):
+    """Recover a locally finished batch whose previous publisher failed at handoff."""
+    from swotflow_lite.grouping import batch_tiles
+    state = engine.load_automation_run_state(folder / "automation_run.json")
+    latest = engine.latest_stage_results_by_key(state)
+    if not all((r := latest.get((batch["tile"], stage))) and r.status == "success"
+               for stage in ("download", "duplicates", "extract", "mosaic")):
+        return False
+    if project.config["lite"]["cleanup_intermediates"]:
+        return all((r := latest.get((tile, stage))) and r.status == "success"
+                   for tile in batch_tiles(batch) for stage in ("raw_cleanup", "extracted_cleanup"))
+    return True
+
+
 def storage_problem(project: object, batch: dict) -> str:
     """Apply between-batch headroom and retained-mosaic backpressure.
 
@@ -209,10 +223,24 @@ def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosai
         return run_group_batch(project,batch,folder,automatic,stop,progress,stage_progress=stage_progress)
     from swotflow.verification.pipeline import digest
     base.setdefault("automation", {})["lite_expected_sources_sha256"] = digest(batch["expected"])
+    if batch.get("local_holds") or batch.get("unverified_sources"):
+        base["automation"]["lite_reuse_complete_mosaics"] = base["automation"]["lite_expected_sources_sha256"]
     automation.deferred_download_retry_passes = 0  # Lite schedules the retry after other batches.
     previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
     return engine.run_automation(automation, preflight_state=previous, stop_event=stop,
         progress_callback=stage_progress)
+
+
+def finish_independent_groups(project, batch, state, folder, stop, progress, automatic):
+    from swotflow_lite.partial_batch import prepare_siblings
+    files = prepare_siblings(project, batch, state, folder, stop, progress)
+    if automatic and files and not stop.is_set():
+        from swotflow_lite.lookahead import publish
+        result = publish(project, batch, files, progress)
+        result.run_id = state.run_id
+        engine.append_stage_result(state, result)
+        if result.status == "failed":
+            batch.update(state="attention", detail=result.message)
 
 
 def run(project: object, stop: threading.Event, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
@@ -253,6 +281,20 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 folder = path.parent / "lite_runs" / batch["id"] / (
                     "grouped" if config["mosaic"]["grouping_mode"] == HEMISPHERE else "prepare")
                 state = execute_batch(project, batch, folder, False, stop, progress)
+                deferred = pending_source(state, batch, retry)
+                if deferred:
+                    batch.update(state=deferred[0], detail=deferred[1])
+                    write_json(path, plan)
+                    progress(f"{batch['tile']} {batch['start']} / {deferred[0]}: {deferred[1]}")
+                    try:
+                        finish_independent_groups(project, batch, state, folder, stop, progress, automatic)
+                    except (ValueError, OSError) as exc:
+                        batch.update(state="attention", detail=str(exc))
+                        write_json(path, plan)
+                        break
+                    batch.pop("local_finish_pending")
+                    write_json(path, plan)
+                    continue
                 if state.stopped or state.errors or not state.preflight_ok or any(
                         b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):
                     batch.update(state="paused" if state.stopped else "attention",
@@ -271,6 +313,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                                 or (not automatic and b["state"] == "locally_ready")})
             if batch_verified(batch, represented):
                 batch.pop("unverified_sources", None)
+                batch.pop("local_holds", None)
                 batch.update(state="ee_verified", detail="All preferred sources have matching confirmed EE provenance.")
                 write_json(path, plan)
                 if meter:
@@ -313,12 +356,19 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                     batch.update(state="paused", detail=state.stop_reason or "Stopped after current stage")
                 elif deferred := pending_source(state, batch, retry):
                     batch.update(state=deferred[0], detail=deferred[1])
+                    write_json(path, plan)
                     progress(f"{batch['tile']} {batch['start']} / {deferred[0]}: {deferred[1]}")
+                    finish_independent_groups(project, batch, state, folder, stop, progress, automatic)
                 elif state.errors or not state.preflight_ok or any(b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):
                     batch.update(state="attention", detail="; ".join(state.errors) or "A stage requires review; records and files retained.")
                 elif automatic:
-                    batch.update(state="ee_verified" if batch_verified(batch, verified_sources(project, groups)) else "ee_pending",
-                                 detail="Cloud/EE outcomes retained in upload report.")
+                    represented = verified_sources(project, groups)
+                    rows = cloud_rows(project)
+                    outcome = overlap.observed_batch_checkpoint(batch, batch_verified(batch, represented), represented,
+                            overlap.submitted_sources(rows, groups), overlap.active_batches(plan, rows),
+                            overlap.deferred_sources(rows, groups))
+                    state_name, detail = outcome or ("attention", "Outstanding sources have no complete Cloud handoff.")
+                    batch.update(state=state_name, detail=detail)
                 else:
                     batch.update(state="locally_ready", detail="Processing finished; manual bucket upload / EE ingestion still required.")
             except Exception as exc:
@@ -326,12 +376,22 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 progress(f"Batch retained for review: {exc}")
             if batch["state"] in {"ee_verified", "ee_pending", "locally_ready"}:
                 batch.pop("unverified_sources", None)
+                batch.pop("local_holds", None)
             write_json(path, plan)
             if meter and (batch["state"] == "ee_verified" or (not automatic and batch["state"] == "locally_ready")):
                 meter.complete(batch)
             if batch["state"] in {"paused", "storage_pause"}:
                 break
         else:
+            if automatic and not stop.is_set():
+                from swotflow_lite.lookahead import retry_deferred_transfers
+                recovered = retry_deferred_transfers(project, plan, stop, progress)
+                overlap.refresh(project, plan, **watch)
+                if not recovered:
+                    plan.setdefault("pipeline", {}).update(state="paused" if stop.is_set() else "attention",
+                        detail="Cloud catch-up is unfinished. The pending TIFFs and receipts are retained.")
+                    write_json(path, plan)
+                    return plan
             if overlapping and not stop.is_set():
                 if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                     sync_and_cleanup(project, progress)

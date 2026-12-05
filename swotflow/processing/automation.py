@@ -203,6 +203,7 @@ class AutomationStageResult:
     retry_source_download: bool = False
     unverified_sources: list[str] = field(default_factory=list)
     unreadable_sources: list[str] = field(default_factory=list)
+    failed_mosaic_sources: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1381,6 +1382,7 @@ def _stage_result_from_mapping(data: Mapping[str, Any]) -> AutomationStageResult
         retry_source_download=data.get("retry_source_download") is True,
         unverified_sources=list(data.get("unverified_sources") or []),
         unreadable_sources=list(data.get("unreadable_sources") or []),
+        failed_mosaic_sources=list(data.get("failed_mosaic_sources") or []),
         period_start=str(data.get("period_start", "") or ""),
         period_end=str(data.get("period_end", "") or ""),
     )
@@ -1618,6 +1620,36 @@ def unreadable_extraction_inputs(config_path: Path, tail: str) -> list[str]:
     return []
 
 
+def failed_mosaic_inputs(config_path: Path, tail: str) -> list[str]:
+    """Identify local group failures only from the report produced by this invocation."""
+    import ast
+    from collections import Counter
+    from swotflow.verification.pipeline import product_name
+    summary = re.search(r"^Status counts: (\{[^\n]*\})\s*\Z", tail, re.MULTILINE)
+    if not summary:
+        return []
+    try:
+        counts = ast.literal_eval(summary[1])
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        with Path(config["mosaic"]["report_csv"]).open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        if Counter(r["status"] for r in rows) != counts:
+            return []
+        names = set()
+        for row in rows:
+            status = row["status"]
+            if status in {"ERROR", "SKIPPED_INCOMPATIBLE", "STALE_EXISTS"}:
+                paths = json.loads(row["input_files"])
+                if not paths or not row["output_file"] or not isinstance(paths, list):
+                    return []
+                names.update(product_name(p) for p in paths)
+            elif status.startswith("ERROR") or status == "INVALID_FILENAME":
+                return []  # Storage or provenance failure needs a separate diagnosis.
+        return sorted(names)
+    except (OSError, KeyError, TypeError, SyntaxError, ValueError, csv.Error, yaml.YAMLError):
+        return []
+
+
 def execute_command_result(
     state: AutomationRunState,
     tile: str,
@@ -1663,6 +1695,7 @@ def execute_command_result(
         config_path=str(tile_config_path),
         log_path=str(log_path),
         unreadable_sources=unreadable_extraction_inputs(tile_config_path, tail) if stage == "extract" and return_code == 2 else [],
+        failed_mosaic_sources=failed_mosaic_inputs(tile_config_path, tail) if stage == "mosaic" and return_code == 2 else [],
     )
 
 

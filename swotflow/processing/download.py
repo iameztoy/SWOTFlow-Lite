@@ -99,6 +99,7 @@ class DownloadConfig:
     base_dir: Path = Path.cwd()
     acquisition_start_date: str = ""
     acquisition_end_date: str = ""
+    recovery_mosaic_config: Optional[dict] = None
 
 
 @dataclass
@@ -385,6 +386,8 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> DownloadConfig:
         base_dir=base_dir,
         acquisition_start_date=acquisition_start,
         acquisition_end_date=acquisition_end,
+        recovery_mosaic_config=({k: data[k] for k in ("download", "processing", "mosaic", "destination_parent", "automation")
+                                 if k in data} if data.get("automation", {}).get("lite_reuse_complete_mosaics") else None),
     )
     validate_config(config)
     return config
@@ -1303,7 +1306,7 @@ def update_statuses_from_local_files(
     """Mark every preview granule according to current local or manifest completeness."""
     missing: List[DownloadGranule] = []
     for granule in preview.granules:
-        if statuses.get(granule.identity, ("", ""))[0] == "SKIPPED_VERIFIED_EE":
+        if statuses.get(granule.identity, ("", ""))[0] in {"SKIPPED_VERIFIED_EE", "SKIPPED_VERIFIED_LOCAL_MOSAIC"}:
             continue
         current_status, current_path = statuses.get(granule.identity, ("", ""))
         if not granule.selected_for_download or current_status in {EXCLUDED_OLDER_VERSION_STATUS, EXCLUDED_ACQUISITION_WINDOW_STATUS}:
@@ -1476,17 +1479,33 @@ def _run_download(
     skipped_manifest: List[DownloadGranule] = []
     manifest = read_download_manifest(effective_manifest_csv(config))
     reusable = set()
+    locally_represented = set()
     if config.verified_downloads:
         from swotflow.verification.pipeline import VerificationStore, reusable_download_groups
         store = VerificationStore(effective_manifest_csv(config).parent)
         store.begin_run("download", config)
         reusable = reusable_download_groups(preview.selected_granules, store, config.destination_parent)
+        if config.recovery_mosaic_config:
+            from swotflow.processing.mosaic import parse_config as mosaic_config, expected_mosaic_groups
+            from swotflow.verification.pipeline import digest, verified_group_artifacts
+            spec = config.recovery_mosaic_config
+            scoped = {**spec, "mosaic": {**spec["mosaic"], "selection_scan_id": preview.history_scan_id}}
+            mosaic = mosaic_config(scoped, config.base_dir)
+            if not mosaic.expected_sources or digest(mosaic.expected_sources) != spec["automation"]["lite_reuse_complete_mosaics"]:
+                raise ValueError("The NASA selection changed since this batch was held. Refresh Catalogue / plan before retrying.")
+            groups = {frozenset(s): s for s in expected_mosaic_groups(mosaic.expected_sources, mosaic).values()}
+            covered, _ = verified_group_artifacts(mosaic, store, groups, "")
+            locally_represented = {n for membership in covered for n in membership}
     for granule in preview.granules:
         if not granule.selected_for_download:
             statuses[granule.identity] = (excluded_granule_status(granule), "")
             continue
         if granule.file_name in reusable:
             statuses[granule.identity] = ("SKIPPED_VERIFIED_EE", "")
+            skipped_manifest.append(granule)
+            continue
+        if granule.file_name in locally_represented:
+            statuses[granule.identity] = ("SKIPPED_VERIFIED_LOCAL_MOSAIC", "")
             skipped_manifest.append(granule)
             continue
         existing = existing_download_path(config, granule)
