@@ -35,7 +35,9 @@ def cleanup_overlap_enabled(config: dict) -> bool:
 def lite_lock(root: Path):
     """Exclude a second Lite controller; the OS releases the lock after a crash."""
     from swotflow.project.lock import _operation_lock
+    from swotflow_lite.handoff import assert_writable
     with _operation_lock(root/"00_logs/.lite.lock", "Another Lite operation is using this project."):
+        assert_writable(root)
         yield
 
 
@@ -89,7 +91,19 @@ def create(root: Path, name: str) -> SWOTFlowProject:
 
 def open_project(root: Path) -> SWOTFlowProject:
     """Open Lite projects only; never silently migrate a working GeeUp project."""
-    project = load_project(root)
+    from swotflow_lite.handoff import PARKED, settings_lock
+    from swotflow.project.relocation import RelocationRequired
+    root = Path(root)
+    if root.name == "project.yaml":
+        root = root.parent
+    if not (root / "project.yaml").is_file():
+        raise ValueError("Select an existing Lite project.yaml.")
+    try:
+        with settings_lock(root):
+            project = load_project(root, read_only=(root / PARKED).exists())
+    except RelocationRequired as exc:
+        raise ValueError("This project needs relocation. Use Project → Export for another computer on the "
+                         "original and Import project checkpoint on the receiving computer.") from exc
     if project.config.get("lite", {}).get("schema_version") != 1:
         raise ValueError("Choose a SWOTFlow Lite project. Existing GeeUp projects remain separate; create a new Lite project.")
     # Resolve historical credential choices in memory; opening never rewrites project history.

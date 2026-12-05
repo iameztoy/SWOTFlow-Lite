@@ -1949,11 +1949,13 @@ class EarthEngineUIUploader:
             )
         return True
 
-    def list_earth_engine_operations(self, ee: Any) -> Dict[str, EarthEngineOperation]:
+    def list_earth_engine_operations(self, ee: Any, *, strict: bool = False) -> Dict[str, EarthEngineOperation]:
         """Return recent ingestion operations indexed by destination asset ID."""
         try:
             response = ee.data.listOperations()
         except Exception as exc:  # noqa: BLE001 - inventory remains useful without operations.
+            if strict:
+                raise RuntimeError("Earth Engine task history is unavailable. Retry the imported project sync.") from exc
             self.logger.warning("Could not list recent Earth Engine operations: %s", exc)
             return {}
         raw_operations = response.get("operations", []) if isinstance(response, dict) else response

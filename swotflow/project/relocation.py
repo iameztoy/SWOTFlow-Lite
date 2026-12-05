@@ -116,7 +116,8 @@ class PathMapper:
                 return prefix + self.text(value[len(prefix):])
         if "\t" in value:
             return "\t".join(self.text(part) for part in value.split("\t"))
-        if not value or "\n" in value or not _pure(value).is_absolute():
+        if (not value or "\n" in value or ("/" not in value and "\\" not in value)
+                or not _pure(value).is_absolute()):
             return value
         source = _pure(value)
         for old, new in self.mappings:
@@ -450,6 +451,11 @@ def _remap_database(path: Path, mapper: PathMapper, root: Path, progress: Progre
             index += len(updates)
             progress(f"Rebasing history: {index:,} / {sum(counts.values()):,} records")
         duplicate = connection.execute("SELECT dataset, record_key FROM relocated_records GROUP BY dataset, record_key HAVING count(*) > 1 LIMIT 1").fetchone()
+        if not duplicate and os.name == "nt":
+            duplicate = connection.execute(
+                "SELECT dataset,record_key FROM relocated_records WHERE substr(record_key,2,1)=':' "
+                "GROUP BY dataset,record_key COLLATE NOCASE HAVING count(*)>1 LIMIT 1"
+            ).fetchone()
         if duplicate:
             raise ValueError(f"Relocation would merge distinct history records: {duplicate[0]} / {duplicate[1]}")
         connection.execute("DELETE FROM records")
@@ -480,10 +486,10 @@ def _remap_verification_database(path: Path, mapper: PathMapper) -> None:
         if "artifacts" in tables:
             rows = db.execute("SELECT DISTINCT path FROM artifacts").fetchall()
             mapped = [mapper.text(r[0]) for r in rows]
-            if len(set(mapped)) != len(rows):
+            if len({os.path.normcase(path) for path in mapped}) != len(rows):
                 raise ValueError("Relocation would merge distinct artifact paths")
             # Each original index is rewritten once, including historical revisions.
-            db.execute("CREATE TEMP TABLE relocated_paths (old TEXT, new TEXT)")
+            db.execute("CREATE TEMP TABLE relocated_paths (old TEXT PRIMARY KEY, new TEXT)")
             db.executemany("INSERT INTO relocated_paths VALUES (?,?)", [(r[0], m) for r, m in zip(rows, mapped)])
             db.execute("UPDATE artifacts SET path=(SELECT new FROM relocated_paths WHERE old=artifacts.path)")
             db.execute("DROP TABLE relocated_paths")

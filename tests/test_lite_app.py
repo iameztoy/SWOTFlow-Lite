@@ -63,6 +63,23 @@ class LiteAppTests(unittest.TestCase):
             self.assertEqual(proof.read_bytes(), saved)
             self.assertFalse(self.app.stop.is_set())
 
+    def test_export_controls_request_the_selected_boundary_and_preview_after_worker_exits(self):
+        controls = self.app.transfer
+        self.app.busy = True
+        for choice in (None, True, False):
+            with self.subTest(choice=choice):
+                self.app.stop.clear()
+                controls.refresh("Processing")
+                with mock.patch("swotflow_lite.portable_ui.messagebox.askyesnocancel", return_value=choice):
+                    controls.export.invoke()
+                self.assertEqual(self.app.stop.after_batch.is_set(), choice is True)
+                self.assertEqual(self.app.stop.is_set(), choice is False)
+                self.assertEqual(controls.queued, choice is not None)
+                with mock.patch.object(self.root, "after_idle") as preview:
+                    controls.finished()
+                    self.assertEqual(preview.call_count, int(choice is not None))
+        self.app.busy = False
+
     def test_browser_signin_updates_only_after_success_and_survives_reopen(self):
         from swotflow_lite.planner import science_identity
         from swotflow_lite import runner

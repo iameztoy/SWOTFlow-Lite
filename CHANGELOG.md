@@ -1,5 +1,11 @@
 # Release history
 
+## 0.17.0 - 5 December 2026
+
+- The Project tab can finish the current batch and enabled cleanup for a smaller ZIP, or stop after the current stage and include retained inputs. It previews the archive size and pauses the sending copy after a successful export.
+- Import into an empty folder on another drive or computer. Lite verifies the files, relocates local paths and retains NASA checksums, batch and update history, Cloud ownership, generations, ingestion task IDs and Statistics.
+- The receiving computer uses its own GDAL and authentication. The first Cloud operation reconciles the saved project with its original bucket and EE collection before admitting new uploads.
+
 ## 0.16.0 - 5 December 2026
 
 - Zone batches read each producing cleanup manifest once across their latitude bands. Each deletion still checks the current downstream receipt and file bytes. Per-tile file and byte counts remain in the usual checkpoints.

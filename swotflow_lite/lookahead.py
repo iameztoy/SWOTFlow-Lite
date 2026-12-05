@@ -4,6 +4,7 @@ from pathlib import Path
 
 from swotflow.project.lock import automation_session, upload_lock
 from swotflow_lite import overlap, runner
+from swotflow_lite.handoff import finish_for_export, finishing_batch
 from swotflow_lite.grouped_runner import group_config, verify_group_outputs
 from swotflow_lite.grouping import HEMISPHERE
 from swotflow_lite.download_recovery import batch_attempts, pending_source
@@ -145,7 +146,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                 return
             early.close()
             early = None
-        if retry or number >= len(batches) or stop.is_set() or (active and not active[1].done()):
+        if retry or number >= len(batches) or stop.is_set() or finishing_batch(stop) or (active and not active[1].done()):
             return
         upcoming = batches[number]
         if runner.batch_verified(upcoming, represented) or overlap.submitted(upcoming, represented, rows):
@@ -177,7 +178,7 @@ def run_pipeline(project, plan, stop, progress, meter):
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
             for number, batch, retry in batch_attempts(batches):
-                if stop.is_set():
+                if stop.is_set() or finishing_batch(stop):
                     break
                 if early is not None and early.batch_id != batch["id"]:
                     early.close()
@@ -332,6 +333,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                     active = streaming_job
             if not settle():
                 outcome = "attention"
+        if finishing_batch(stop):
+            return finish_for_export(project, plan, stop, progress, True)
         if stop.is_set() and outcome != "attention":
             outcome = "paused"
         if outcome == "running" and not retry_deferred_transfers(project, plan, stop, progress):

@@ -34,7 +34,8 @@ class LiteApp:
         self.auto_statistics=auto_statistics;self.stats_busy=False;self.stats_pending=False
         self.stats_started=0.0;self.stats_interval=60.0
         self.stats_generation=0;self.stats_last=0.0;self.active_project=None
-        self.events=Queue(); self.stop=threading.Event(); self.buttons=[]
+        from swotflow_lite.handoff import TransferStop
+        self.events=Queue(); self.stop=TransferStop(); self.buttons=[]
         root.title(f"SWOTFlow Lite v{__version__}"); root.geometry("1120x820")
         self.title=tk.StringVar(value="Create or open a separate Lite project")
         header = ttk.Frame(root)
@@ -89,9 +90,17 @@ class LiteApp:
 
     def _project_tab(self) -> None:
         """Set the project scope and its native mosaic grouping."""
-        f=self.tabs["Project"]; actions=ttk.Frame(f); actions.grid(row=0,column=0,columnspan=2,sticky="w",pady=8)
+        f = self.tabs["Project"]
+        project_buttons = ttk.Frame(f)
+        project_buttons.grid(row=0, column=0, columnspan=2, sticky="w", pady=6)
+        actions = ttk.Frame(project_buttons)
+        actions.pack(anchor="w")
         self.button(actions,"New project",self.new); self.button(actions,"Open project",self.open)
         self.button(actions,"Save settings",self.save)
+        from swotflow_lite.portable_ui import TransferControls
+        transfers = ttk.Frame(project_buttons)
+        transfers.pack(anchor="w", pady=(5, 0))
+        self.transfer = TransferControls(self, transfers)
         self.entry("Project",1,"tiles","UTM tiles (comma separated)","UTM35L")
         tools=ttk.Frame(f); tools.grid(row=2,column=0,columnspan=2,sticky="w",pady=6)
         self.button(tools,"Select on map…",self.select_map)
@@ -430,6 +439,10 @@ class LiteApp:
         self.group_pipeline.set(l.get("process_verified_groups", True))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
         self.title.set(f"SWOTFlow Lite v{__version__} — {project.root}")
+        self.transfer.refresh()
+        from swotflow_lite.handoff import PARKED
+        if (project.root / PARKED).exists():
+            self.status.set("This copy is paused for transfer. Continue in the imported project.")
         self.stats_generation+=1;self.statistics_panel.clear()
         if self.auto_statistics:self.refresh_statistics()
 
@@ -485,11 +498,14 @@ class LiteApp:
             for k in ("batch_source_gib","max_prepared_gib","min_free_gib"):c["lite"][k]=float(v[k])
             c["cleanup"].update(mosaics_enabled=self.mosaic_cleanup.get(),mosaic_policy="confirmed_ingestion")
             changed=requested_scope(c)!=requested_scope(self.project.config) or c.get("destination_parent")!=self.project.config.get("destination_parent")
-            self.project.config=c;save_project(self.project)
+            from swotflow_lite.handoff import assert_writable, settings_lock
+            with settings_lock(self.project.root):
+                assert_writable(self.project.root)
+                self.project.config=c;save_project(self.project)
             if changed:
                 self.stats_generation+=1;self.statistics_panel.clear("Scope changed. Refresh Statistics and Catalogue / plan for the new selection.")
             self.status.set("Settings saved. Resume keeps recorded scientific work.");return True
-        except (ValueError,OSError) as exc:messagebox.showerror("Settings",str(exc));return False
+        except (ValueError,OSError,RuntimeError) as exc:messagebox.showerror("Settings",str(exc));return False
 
     def choose_gdal(self) -> None:
         path=filedialog.askopenfilename(title="GDAL environment Python executable")
@@ -505,7 +521,8 @@ class LiteApp:
             from swotflow_lite.manual_import import prepare_manual_batch
             batch=datetime.now().strftime("%Y%m%dT%H%M%S")
             path=p.root/"00_logs/manual_batches"/(batch+".json")
-            with model.lite_lock(p.root):
+            from swotflow_lite.handoff import cloud_operation
+            with cloud_operation(p, self.emit):
                 worker=runner.make_cloud_worker(p)
                 prefix="manual-upload/"+worker.owner+"/"+batch
                 try:result=prepare_manual_batch(worker,path,prefix,limit=p.config["lite"]["batch_mosaics"])
@@ -519,7 +536,8 @@ class LiteApp:
         path=Path(self.vars["manual_plan"].get())
         def task(p: object) -> None:
             from swotflow_lite.manual_import import import_manual_batch
-            with model.lite_lock(p.root):
+            from swotflow_lite.handoff import cloud_operation
+            with cloud_operation(p, self.emit):
                 worker=runner.make_cloud_worker(p)
                 try:result=import_manual_batch(worker,path,wait_for_ee=True,stop_event=self.stop)
                 finally:worker.report.write()
@@ -528,12 +546,14 @@ class LiteApp:
         self.launch("Import manual bucket batch",task,cloud=True)
 
     def sync_locked(self, project: object) -> None:
-        with model.lite_lock(project.root):runner.sync_and_cleanup(project,self.emit)
+        from swotflow_lite.handoff import cloud_operation
+        with cloud_operation(project, self.emit):runner.sync_and_cleanup(project,self.emit)
 
     def upload_ready(self) -> None:
         def task(p: object) -> None:
             from swotflow.earthengine.uploader import main
-            with model.lite_lock(p.root):
+            from swotflow_lite.handoff import cloud_operation
+            with cloud_operation(p, self.emit):
                 result=main(["--config",str(runner.cloud_config_path(p)),"--yes"])
                 self.emit(f"Cloud upload returned {result}; pending/failed files are retained.")
                 runner.sync_and_cleanup(p,self.emit)
@@ -546,7 +566,9 @@ class LiteApp:
     def show_stats(self, p: object, context: tuple | None=None) -> None:
         """Read the full history; persist a compact summary instead of rewriting all tables."""
         result=statistics.snapshot(p)
-        model.write_json(p.root/"00_logs/lite_statistics.json",{k:v for k,v in result.items() if k not in {"tables","definitions"}})
+        from swotflow_lite.handoff import PARKED
+        if not (p.root / PARKED).exists():
+            model.write_json(p.root/"00_logs/lite_statistics.json",{k:v for k,v in result.items() if k not in {"tables","definitions"}})
         self.events.put(("stats",(context,result)))
 
     def refresh_statistics(self) -> None:
@@ -588,7 +610,7 @@ class LiteApp:
             except OSError as exc:messagebox.showerror("Statistics export",str(exc),parent=self.root)
 
     def launch(self, label: str, task: object, *, save: bool=True, needs_project: bool=True, cloud: bool=False,
-               completion_message: bool=False) -> None:
+               completion_message: bool=False, on_success=None) -> None:
         """Run an operation on frozen settings and report progress to the GUI."""
         if self.busy:return
         if needs_project and not self.project:
@@ -604,6 +626,7 @@ class LiteApp:
         project=deepcopy(self.project);self.active_project=project;self.busy=True;self.stop.clear()
         self.update_grouping_lock()
         for button in self.buttons:button.configure(state="disabled")
+        self.transfer.refresh(label)
         self.status.set(label+" running…")
         self.run_progress.pack(fill="x", padx=12, pady=(0, 4), before=self.log)
         self.run_progress.start(label)
@@ -612,6 +635,8 @@ class LiteApp:
                 result = task(project)
                 message = result if completion_message else label+" finished. Review pending/attention counts."
                 self.events.put(("done", message))
+                if on_success is not None:
+                    self.events.put(("ui_result", (on_success, result)))
             except Exception as exc:
                 self.events.put(("error",str(exc)))
         threading.Thread(target=background,daemon=False).start()
@@ -642,6 +667,12 @@ class LiteApp:
                 elif kind == "progress":
                     self.run_progress.update_work(value)
                 elif kind=="plan":self.vars["manual_plan"].set(value)
+                elif kind=="ui_result":
+                    callback, result = value
+                    try:
+                        callback(result)
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        messagebox.showerror("Project transfer", str(exc), parent=self.root)
                 else:
                     self.log.configure(state="normal");self.log.insert("end",value+"\n");self.log.see("end");self.log.configure(state="disabled")
                     if kind == "log":
@@ -653,6 +684,7 @@ class LiteApp:
                         self.busy=False;self.active_project=None;self.status.set(value)
                         self.update_grouping_lock()
                         for button in self.buttons:button.configure(state="normal")
+                        self.transfer.finished()
                         if kind=="error":messagebox.showerror("Operation needs attention",value)
                         if self.auto_statistics:self.refresh_statistics()
         except Empty:pass

@@ -277,7 +277,7 @@ def create_project(root: str | Path, name: str, base_config: Mapping[str, Any], 
     return project
 
 
-def load_project(path: str | Path) -> SWOTFlowProject:
+def load_project(path: str | Path, *, read_only: bool = False) -> SWOTFlowProject:
     """Load a project from a project root or project.yaml path."""
     project_file = project_file_path(path)
     with project_file.open("r", encoding="utf-8") as handle:
@@ -297,11 +297,13 @@ def load_project(path: str | Path) -> SWOTFlowProject:
         created_at=str(project_data.get("created_at") or ""),
         updated_at=str(project_data.get("updated_at") or ""),
     )
-    ensure_project_structure(project.root)
+    if not read_only:
+        ensure_project_structure(project.root)
     processing = dict(project.config.get("processing", {}))
     processing.setdefault("database", str(project.root / DATABASE_FILE_NAME))
     project.config["processing"] = processing
-    migrate_project_csvs(project.root)
+    if not read_only:
+        migrate_project_csvs(project.root)
     return project
 
 

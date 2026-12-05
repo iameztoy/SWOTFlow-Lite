@@ -265,13 +265,17 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
         meter.display("Checking saved work and EE receipts" if automatic else "Checking saved work")
     # A project-wide Lite lock prevents a second controller changing batch state.
     from swotflow_lite.staging_recovery import on_run_exit
-    with lite_lock(project.root), on_run_exit(project, automatic, plan, stop, progress):
+    from swotflow_lite.handoff import cloud_operation, finish_for_export, finishing_batch
+    operation = cloud_operation(project, progress) if automatic else lite_lock(project.root)
+    with operation, on_run_exit(project, automatic, plan, stop, progress):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
             return run_pipeline(project, plan, stop, progress, meter)
         if automatic:
             sync_and_cleanup(project, progress)
         for batch_number, batch, retry in batch_attempts(plan["batches"]):
+            if finishing_batch(stop):
+                break
             if stop.is_set():
                 progress("Stopped between batches; Resume preserves completed stages.")
                 break
@@ -384,7 +388,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
             if batch["state"] in {"paused", "storage_pause"}:
                 break
         else:
-            if automatic and not stop.is_set():
+            if automatic and not stop.is_set() and not finishing_batch(stop):
                 from swotflow_lite.lookahead import retry_deferred_transfers
                 recovered = retry_deferred_transfers(project, plan, stop, progress)
                 overlap.refresh(project, plan, **watch)
@@ -393,7 +397,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                         detail="Cloud catch-up is unfinished. The pending TIFFs and receipts are retained.")
                     write_json(path, plan)
                     return plan
-            if overlapping and not stop.is_set():
+            if overlapping and not stop.is_set() and not finishing_batch(stop):
                 if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                     sync_and_cleanup(project, progress)
                     overlap.refresh(project, plan, **watch)
@@ -401,6 +405,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                     plan["pipeline"].update(state="complete" if complete else "attention",
                         detail="All planned sources verified in EE." if complete else "Some batches require review; no pending or failed files were discarded.")
                     write_json(path, plan)
+        if finishing_batch(stop):
+            return finish_for_export(project, plan, stop, progress, automatic)
         if overlapping and stop.is_set():
             plan.setdefault("pipeline", {}).update(state="paused", detail="Stopped after current stage; saved EE tasks may continue remotely.")
             write_json(path, plan)

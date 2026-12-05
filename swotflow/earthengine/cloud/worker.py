@@ -71,13 +71,13 @@ class CloudUploader(EarthEngineUIUploader):
                 raise ValueError("Cloud Upload destination must be an existing writable EE ImageCollection. Create/select it first.")
             self.connection_checked = True
 
-    def sync_earth_engine_inventory(self):
+    def sync_earth_engine_inventory(self, *, strict=False):
         self.connect()
         records = self.list_earth_engine_assets(self.ee_client)
         self.write_asset_inventory(records)
         self.ee_existing_asset_ids = {r.asset_id for r in records if r.asset_type in {"IMAGE", ""}}
         self.ee_inventory_synced = True
-        self.ee_operations_by_asset = self.list_earth_engine_operations(self.ee_client)
+        self.ee_operations_by_asset = self.list_earth_engine_operations(self.ee_client, strict=True) if strict else self.list_earth_engine_operations(self.ee_client)
         self._inventory_source_owners.clear()
         for asset_id, asset in getattr(self, "_verified_inventory", {}).items():
             fingerprint = asset.get("properties", {}).get("swotflow_sources_sha256")
@@ -283,7 +283,7 @@ class CloudUploader(EarthEngineUIUploader):
         if previous.get("passed") is False and previous.get("asset_fingerprint") == digest(snapshot_asset(asset)):
             raise ValueError("An independent pixel check failed for this EE revision; retain it for review.")
 
-    def reconcile(self, *, selected_rows=None):
+    def reconcile(self, *, selected_rows=None, strict=False):
         """Read current assets/operations, including rows whose local TIFF was cleaned."""
         self.connect()
         rows = self.rows(pending_only=self._initial_reconcile_done) if selected_rows is None else selected_rows
@@ -328,6 +328,9 @@ class CloudUploader(EarthEngineUIUploader):
                 row.update(state="BLOCKED", error=str(exc)); self.save(row)
             except Exception as exc:
                 # Read failure is not proof of missing data or of task failure.
+                if strict:
+                    raise RuntimeError("Could not check the saved upload for " + row["asset_id"] +
+                                       ". Retry the imported project sync.") from exc
                 self.logger.warning("Cloud reconciliation deferred for %s (%s).", row["asset_id"], type(exc).__name__)
         if selected_rows is None:
             self._initial_reconcile_done = True

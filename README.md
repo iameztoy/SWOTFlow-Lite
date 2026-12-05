@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.16.0
+# SWOTFlow Lite v0.17.0
+
+To move an existing run, use **Project → Export for another computer**. On the receiving computer choose **Project → Import project checkpoint** and select an empty data folder. The ZIP carries the saved plan, NASA selections, Statistics, upload history and retained data. [Moving a Lite project](docs/project-transfer.md)
 
 Use **Check for updates…** at the top right to install a published Lite release. Older ZIP installations can enable this once with the release's **Enable_Lite_Updates.pyz**.
 

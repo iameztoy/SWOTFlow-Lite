@@ -173,7 +173,8 @@ class VerificationStore:
         if not self.path.exists():
             return {}
         with self.connection() as db:
-            return {r["path"]: mapped_receipt(db, json.loads(r["payload"])) for r in db.execute(
+            mappings = receipt_path_mappers(db)
+            return {r["path"]: _apply_mappings(mappings, json.loads(r["payload"])) for r in db.execute(
                 "SELECT a.path,a.payload FROM artifacts a JOIN (SELECT path,MAX(seq) seq FROM artifacts GROUP BY path) b ON a.seq=b.seq")}
 
     def artifact(self, path: Path) -> dict | None:
@@ -259,7 +260,8 @@ class VerificationStore:
         if not self.path.exists():
             return {}
         with self.connection() as db:
-            return {r["asset"]: mapped_receipt(db, json.loads(r["payload"])) for r in db.execute(
+            mappings = receipt_path_mappers(db)
+            return {r["asset"]: _apply_mappings(mappings, json.loads(r["payload"])) for r in db.execute(
                 "SELECT a.asset,a.payload FROM cloud a JOIN (SELECT asset,MAX(seq) seq FROM cloud GROUP BY asset) b ON a.seq=b.seq")}
 
     def record_cloud(self, receipt: dict) -> None:
@@ -340,13 +342,23 @@ def revision_matches(store: VerificationStore, proof: dict, asset: dict) -> bool
                 cloud.get("local_auxiliary_hashes", {}) == proof.get("auxiliary_hashes", {}))
 
 
-def mapped_receipt(db: sqlite3.Connection, proof: Any) -> Any:
-    """Resolve relocation paths operationally, leaving immutable saved payloads intact."""
+def receipt_path_mappers(db: sqlite3.Connection) -> list:
+    """Load a transfer's ordered path mappings once per bulk query."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='path_mappings'").fetchone():
         from swotflow.project.relocation import PathMapper
-        for row in db.execute("SELECT mappings FROM path_mappings ORDER BY seq"):
-            proof = PathMapper(json.loads(row[0])).value(proof)
+        return [PathMapper(json.loads(row[0])) for row in db.execute("SELECT mappings FROM path_mappings ORDER BY seq")]
+    return []
+
+
+def _apply_mappings(mappings: list, proof: Any) -> Any:
+    for mapper in mappings:
+        proof = mapper.value(proof)
     return proof
+
+
+def mapped_receipt(db: sqlite3.Connection, proof: Any) -> Any:
+    """Resolve relocation paths operationally, leaving immutable saved payloads intact."""
+    return _apply_mappings(receipt_path_mappers(db), proof)
 
 
 def artifact_current(proof: dict, *, hash_cache: CleanupHashCache | None = None) -> bool:
@@ -380,8 +392,12 @@ def download_proofs(logs: Path) -> dict[str, dict]:
         return {}
     db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     try:
-        return {name: {"state": json.loads(state), "valid": bool(valid), "actual_hash": actual} for name, state, valid, actual in db.execute(
+        proofs = {name: {"state": json.loads(state), "valid": bool(valid), "actual_hash": actual} for name, state, valid, actual in db.execute(
             "SELECT c.filename,c.file_state,c.valid,c.actual_hash FROM checks c JOIN (SELECT filename,MAX(id) id FROM checks GROUP BY filename) b ON c.id=b.id")}
+        for mapper in receipt_path_mappers(db):
+            for proof in proofs.values():
+                proof["state"][0] = mapper.text(proof["state"][0])
+        return proofs
     finally:
         db.close()
 

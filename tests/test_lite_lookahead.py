@@ -19,13 +19,16 @@ class SchedulerTests(unittest.TestCase):
     batch = fixtures.LiteReviewTests.batch
     save_plan = fixtures.LiteReviewTests.save_plan
 
-    def exercise(self, grouping, interrupt=False, early=False):
+    def exercise(self, grouping, interrupt=False, early=False, transfer=False):
         self.config["mosaic"]["grouping_mode"] = grouping
         self.config["lite"].update(mode="automatic", prepare_one_ahead=True, download_during_cleanup=early,
                                    cleanup_intermediates=True)
         batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
         self.save_plan(batches)
         stop, cloud_started, next_prepared = (threading.Event() for _ in range(3))
+        if transfer:
+            from swotflow_lite.handoff import TransferStop
+            stop = TransferStop()
         prepared, published, rows = [], [], []
         first, second, third = [b["id"] for b in batches]
 
@@ -38,6 +41,8 @@ class SchedulerTests(unittest.TestCase):
         def prepare(project, batch, folder, automatic, stop_event, progress, *, on_mosaic_ready=None,
                     on_cleanup=None, early_download=None):
             key = batch["id"]
+            if transfer and key == second:
+                stop.after_batch.set()
             if early_download:
                 self.assertEqual(early_download.batch_id, key)
                 adopted.append(key)
@@ -85,6 +90,14 @@ class SchedulerTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(module, attribute, replacement))
             stack.enter_context(mock.patch("swotflow_lite.cleanup_overlap.next_cleanup_download", side_effect=start_early))
             plan = runner.run(self.project, stop)
+            if transfer:
+                self.assertEqual(prepared, [first, second])
+                self.assertEqual(published, [first, second])
+                self.assertEqual(plan["pipeline"]["state"], "paused")
+                self.assertEqual([b["state"] for b in plan["batches"]], ["ee_verified", "ee_verified", "pending"])
+                self.assertNotIn((second, third), ahead_started)
+                stop.clear()
+                plan = runner.run(self.project, stop)
             if interrupt:
                 self.assertEqual(plan["pipeline"]["state"], "paused")
                 self.assertEqual(published, [first])
@@ -110,6 +123,9 @@ class SchedulerTests(unittest.TestCase):
 
     def test_exact_tile_pipeline_has_one_local_lookahead(self):
         self.exercise(EXACT)
+
+    def test_export_finishes_only_admitted_batches_with_early_download_enabled(self):
+        self.exercise(HEMISPHERE, early=True, transfer=True)
 
     def test_persistent_file_failure_allows_next_batch_then_resume_uploads_only_the_held_file(self):
         from pathlib import Path
