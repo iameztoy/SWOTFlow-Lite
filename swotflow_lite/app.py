@@ -173,6 +173,9 @@ class LiteApp:
         self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
         self.pending_options.grid(row=5, column=0, sticky="w")
+        self.group_pipeline = tk.BooleanVar(value=True)
+        ttk.Checkbutton(route, text="Extract and mosaic verified groups while NASA downloads continue",
+                        variable=self.group_pipeline).grid(row=6, column=0, sticky="w")
         self.entry(self.pending_options, 0, "max_pending_batches", "Maximum unfinished ingestion batches (1–8)", "2")
         self.mode.trace_add("write", self.update_route_options)
         self.overlap_ee.trace_add("write", self.update_route_options)
@@ -413,6 +416,7 @@ class LiteApp:
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
+        self.group_pipeline.set(l.get("process_verified_groups", True))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
         self.title.set(f"SWOTFlow Lite v{__version__} — {project.root}")
         self.stats_generation+=1;self.statistics_panel.clear()
@@ -446,6 +450,7 @@ class LiteApp:
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
+            c["lite"]["process_verified_groups"] = self.group_pipeline.get()
             c["lite"]["recover_staging"] = self.recover_staging.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
             from swotflow_lite.overlap import completion_mode, enabled

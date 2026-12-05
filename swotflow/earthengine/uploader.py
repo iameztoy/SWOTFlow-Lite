@@ -483,6 +483,8 @@ class AppConfig:
     acquisition_end_date: str = ""
     cloud: CloudConfig = field(default_factory=CloudConfig)
     lite_project: bool = False
+    lite_batch_id: str = ""
+    lite_max_pending_batches: int = 2
 
 
 @dataclass
@@ -1079,6 +1081,8 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> AppConfig:
         base_dir=base_dir,
         verified_workflow=bool(data.get("download", {}).get("verified_downloads", False)),
         lite_project=data.get("lite", {}).get("schema_version") == 1,
+        lite_batch_id=str(data.get("automation", {}).get("lite_batch_id", "")),
+        lite_max_pending_batches=int(data.get("lite", {}).get("max_pending_batches", 2)),
         acquisition_start_date=acquisition_start,
         acquisition_end_date=acquisition_end,
         cloud=CloudConfig.from_dict(data.get("cloud_upload", {})),

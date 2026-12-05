@@ -1,5 +1,12 @@
 # Release history
 
+## 0.15.0 - 5 December 2026
+
+- Process can extract and mosaic complete date/pass groups during the remaining NASA downloads. The option starts enabled. Both tile and zone/hemisphere workflows use the saved catalogue membership, checksums and existing scientific processing.
+- The automatic uploader can recover one older interrupted bucket transfer at each eligible later batch handoff. It reuses the saved ingestion identity, respects staging and ingestion limits, and backs off on repeated interruptions. Other ready mosaics can proceed.
+- A temporary Earth Engine submission error such as HTTP 502 is retried using the original request ID and manifest. The staged file stays protected until the matching asset is visible. Independent submissions can use the remaining slots. Statistics shows an unresolved response separately from verified ingestion.
+- Resume reuses completed group receipts. Statistics records recovered uploads under the original batch and counts each verified mosaic once. Cloud Statistics also reports how many mosaics received a later-batch retry.
+
 ## 0.14.3 - 5 December 2026
 
 - When a preferred NASA download, extraction or mosaic fails for an identified file, Lite can finish independent date/pass groups inside the same window. It retains the full catalogue decision, records the affected filenames, and reuses complete verified outputs on Resume.

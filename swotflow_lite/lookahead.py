@@ -39,6 +39,7 @@ def publish(project, batch, files, progress, *, preceding=None):
             raise ValueError("The previous Cloud handoff needs review. Ready local mosaics are retained.")
         with upload_lock(Path(project.config["artifacts"]["report_csv"]).parent):
             worker = runner.make_cloud_worker(project)
+            worker.lite_batch_id = batch["id"]
             if isinstance(files, ReadyMosaics):
                 worker.prepared_files = {}
                 worker.ready_stream = files

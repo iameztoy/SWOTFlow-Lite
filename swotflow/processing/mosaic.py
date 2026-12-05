@@ -158,6 +158,7 @@ class MosaicConfig:
     compression: str = "none"
     destination_parent: str = ""
     notify_ready: bool = False
+    restrict_to_planned_inputs: bool = False
 
 
 @dataclass
@@ -292,6 +293,7 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> MosaicConfig:
         if not complete or complete.keys() != wanted:
             raise ValueError("Recovery can select only entire planned NASA mosaic groups.")
         config.expected_sources = complete
+        config.restrict_to_planned_inputs = True
     return config
 
 
@@ -341,6 +343,10 @@ def collect_input_files(config: MosaicConfig) -> List[Path]:
     for path in globber("*"):
         if not path.is_file() or path.suffix.lower() not in extensions:
             continue
+        if config.restrict_to_planned_inputs:
+            from swotflow.verification.pipeline import product_name
+            if product_name(path) not in config.expected_sources:
+                continue
         if not within_acquisition_window(path, start, end):
             continue
         resolved = path.resolve()

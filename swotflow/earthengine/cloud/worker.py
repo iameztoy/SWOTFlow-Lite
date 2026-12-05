@@ -6,7 +6,7 @@ import uuid
 from swotflow.earthengine.uploader import EarthEngineUIUploader, UploadItem, now_iso
 from swotflow.earthengine.cloud.config import CloudConfig
 from swotflow.earthengine.cloud.journal import CloudJournal, utc
-from swotflow.earthengine.cloud.recovery import ee_file_failure, independent_upload, release_staging
+from swotflow.earthengine.cloud.recovery import deferred_submission, ee_file_failure, independent_upload, release_staging
 from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest, submitted_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
@@ -49,6 +49,8 @@ class CloudUploader(EarthEngineUIUploader):
         self.ready_stream = None
         self._stream_asset_paths = {}
         self._stream_identities = None
+        self.lite_batch_id = self.config.lite_batch_id
+        self.exclusive_retry_asset = ""
 
     @property
     def continue_transfers(self):
@@ -170,13 +172,18 @@ class CloudUploader(EarthEngineUIUploader):
                       verification_source="ee.data.getAsset + revision/metadata" if row["state"] == "VERIFIED" else "")
         self.report.upsert(report, durable=True)
 
-    def prepare(self, item, *, wait_for_capacity=False):
+    def prepare(self, item, *, wait_for_capacity=False, retry_batch=""):
         existing = self.journal.get(item.asset_id)
         proof = self.store.artifact(item.local_file)
         if not proof or proof.get("stage") != "mosaic" or not artifact_current(proof):
             raise ValueError("Missing or changed verified mosaic: " + item.local_file.name)
         self.check_membership(item.asset_id, proof["sources"], item.local_file, proof)
-        if self.prepared_files is not None and self.prepared_files.get(item.local_file) != (proof["sha256"], proof["sources"]):
+        frozen = self.prepared_files.get(item.local_file) if self.prepared_files is not None else None
+        if retry_batch:
+            if not existing or retry_batch != self.lite_batch_id or not independent_upload(existing):
+                raise ValueError("This transfer has no matching earlier batch reservation.")
+            frozen = (existing["sha256"], existing["receipt"]["sources"])
+        if (self.prepared_files is not None or retry_batch) and frozen != (proof["sha256"], proof["sources"]):
             raise ValueError("The mosaic changed after its batch was prepared. Review before uploading.")
         if proof.get("grid", {}).get("bands") != 2:
             raise ValueError("Cloud upload requires the verified two-band WSE/quality mosaic grid.")
@@ -196,6 +203,9 @@ class CloudUploader(EarthEngineUIUploader):
                     existing.update(capacity_pending=True, error=self.staging_cap_message(item))
                     self.save(existing)
                 return existing
+            if retry_batch:
+                existing.update(last_retry_batch=retry_batch,
+                                interbatch_rounds=existing.get("interbatch_rounds", 0) + 1)
             if existing["state"] == "WAITING_CAP":
                 if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
                     return existing
@@ -211,7 +221,9 @@ class CloudUploader(EarthEngineUIUploader):
                 # The earlier generation was released. Re-admit it under today's cap.
                 if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
                     return existing
-                existing.update(state="PREPARED", request_id=uuid.uuid4().hex, secret_id=uuid.uuid4().hex,
+                request_id = (existing["request_id"] if existing.get("release_from") == "TRANSFER_RETRY"
+                              and not existing.get("submitted_at") and not existing.get("operation") else uuid.uuid4().hex)
+                existing.update(state="PREPARED", request_id=request_id, secret_id=uuid.uuid4().hex,
                                 operation="", error="", submitted_at="", local_file=str(item.local_file))
                 existing.pop("ee_file_failure", None)
                 existing.pop("capacity_pending", None)
@@ -289,16 +301,7 @@ class CloudUploader(EarthEngineUIUploader):
                     if release_staging(self, row):
                         continue
                 asset = self.transport.asset(row["asset_id"])
-                if asset:
-                    self.validate_asset(row, asset)
-                    observed_at = utc_now()
-                    self.store.record_ingestion({**row["receipt"], "phase": "confirmed", "task_id": row.get("operation", ""),
-                        "observed_utc": observed_at, "asset_fingerprint": digest(snapshot_asset(asset))})
-                    row.update(state="VERIFIED", verified_at=observed_at, error="")
-                    self.save(row)
-                    self.cleanup(row)
-                    self._terminal_reviewed.add(row["asset_id"])
-                elif row.get("operation") and row["state"] in {"SUBMITTING", "INGESTING"}:
+                if not asset and row.get("operation") and row["state"] in {"SUBMITTING", "INGESTING"}:
                     operation = self.transport.operation(row["operation"])
                     if operation.get("done") and operation.get("error"):
                         row.update(state="FAILED", error="EE ingestion failed: " + str(operation["error"].get("message", "unknown error")))
@@ -308,7 +311,19 @@ class CloudUploader(EarthEngineUIUploader):
                         self._terminal_reviewed.add(row["asset_id"])
                         if independent_upload(row):
                             release_staging(self, row)
-                    # A succeeded operation without a visible matching asset remains pending.
+                    elif operation.get("done"):
+                        # The asset may become visible between the two API reads.
+                        # Only a matching asset can confirm ingestion or release staging.
+                        asset = self.transport.asset(row["asset_id"])
+                if asset:
+                    self.validate_asset(row, asset)
+                    observed_at = utc_now()
+                    self.store.record_ingestion({**row["receipt"], "phase": "confirmed", "task_id": row.get("operation", ""),
+                        "observed_utc": observed_at, "asset_fingerprint": digest(snapshot_asset(asset))})
+                    row.update(state="VERIFIED", verified_at=observed_at, error="")
+                    self.save(row)
+                    self.cleanup(row)
+                    self._terminal_reviewed.add(row["asset_id"])
             except ValueError as exc:
                 row.update(state="BLOCKED", error=str(exc)); self.save(row)
             except Exception as exc:
@@ -420,6 +435,7 @@ class CloudUploader(EarthEngineUIUploader):
             name = self.transport.submit(row["request_id"], manifest)
             if not name:
                 raise RuntimeError("No EE operation identifier returned; saved request ID retained for reconciliation.")
+            row.pop("submit_deferred", None)
             row.update(state="INGESTING", operation=name, error=""); self.save(row)
             self.store.record_ingestion({**row["receipt"], "phase": "submitted", "task_id": name})
 
@@ -505,6 +521,9 @@ class CloudUploader(EarthEngineUIUploader):
         deadline = time.monotonic() + self.config.execution.wait_timeout_minutes * 60
         if self.cloud.concurrent_uploads > 1 or self.ready_stream is not None or self.continue_transfers:
             from swotflow.earthengine.cloud.parallel import run_parallel
+            if self.continue_transfers and self.lite_batch_id:
+                from swotflow_lite.transfer_retry import admit_interrupted_transfer
+                admit_interrupted_transfer(self)
             remaining = run_parallel(self, items, deadline)
             return self.finish_queue(remaining)
         attempts = {}
@@ -591,11 +610,12 @@ class CloudUploader(EarthEngineUIUploader):
         self.logger.info("Cloud queue: %s verified, %s pending, %s failed/blocked. Local cleanup remains a separate option.",
             sum(r["state"] == "VERIFIED" for r in rows), sum(r["state"] in PENDING for r in rows),
             sum(r["state"] in {"FAILED", "BLOCKED"} for r in rows))
-        allowed_pending = self.config.upload.completion_mode == "submit_and_continue" and all(
-            r["state"] == "INGESTING" for r in rows if r["state"] in PENDING)
+        allowed_pending = all(deferred_submission(r) or
+                              (self.config.upload.completion_mode == "submit_and_continue" and r["state"] == "INGESTING")
+                              for r in rows if r["state"] in PENDING)
         if failed or remaining or (pending and not allowed_pending):
             return 1
         if any(self.prepared_files is None or Path(r["local_file"]) in self.prepared_files for r in deferred):
-            self.logger.warning("Interrupted transfers retained for catch-up. Independent mosaics can continue.")
+            self.logger.warning("Interrupted uploads retained for recovery. Independent mosaics can continue.")
             return 2
         return 0

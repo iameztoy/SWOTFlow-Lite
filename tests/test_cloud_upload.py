@@ -461,8 +461,10 @@ class CloudWorkflowTests(unittest.TestCase):
                                 transport=self.transport, secrets=MemorySecrets())
         resumed.connect()
         self.transport.complete_after = 0
-        resumed.reconcile()  # The operation completes on this poll.
+        with mock.patch.object(self.transport, "asset", return_value=None):
+            resumed.reconcile()  # The operation succeeded but its asset is still invisible.
         self.assertEqual(resumed.journal.get(self.item.asset_id)["state"], "INGESTING")
+        self.assertTrue(self.transport.objects)
         resumed.reconcile()  # The validated asset is now visible.
         saved = resumed.journal.get(self.item.asset_id)
         self.assertEqual(saved["state"], "VERIFIED")

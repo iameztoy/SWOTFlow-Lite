@@ -8,6 +8,7 @@ from queue import SimpleQueue, Empty
 import time
 
 from swotflow.earthengine.cloud.journal import utc
+from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission
 from swotflow.earthengine.cloud.transport import CloudHTTPError, CloudServiceError, transient_transfer_error
 
 
@@ -55,20 +56,33 @@ def run_parallel(worker, items, deadline):
         else:
             attempts[key] = attempts.get(key, 0) + 1
             delay = worker.config.upload.retry_wait_seconds
-            isolated = worker.continue_transfers and phase == "transfer" and transient_transfer_error(exc)
-            if isolated:
+            transient = worker.continue_transfers and transient_transfer_error(exc)
+            if transient and phase == "transfer":
                 # Count the interrupted attempts across restarts without logging bearer URLs.
                 row["transfer_interruptions"] = row.get("transfer_interruptions", 0) + 1
                 delay = min(30, delay * attempts[key])
-                if attempts[key] >= max(3, retries):
+                # Earlier parked files get one fresh transfer attempt per eligible
+                # later batch. New files retain their normal immediate retries.
+                later = row.get("last_retry_batch")
+                round_limit = 1 if later and later == worker.lite_batch_id else max(3, retries)
+                if attempts[key] >= round_limit:
                     row.update(state="TRANSFER_RETRY", deferred_at=utc())
+                retry_limits[key] = round_limit
+            elif transient and phase == "submit" and saved_submission(row):
+                # The POST may already have succeeded. Keep its file, generation
+                # and active EE slot, and only replay the identical saved request.
+                row["submit_interruptions"] = row.get("submit_interruptions", 0) + 1
+                round_limit = 1 if row.get("submit_deferred") else max(3, retries)
+                retry_limits[key] = round_limit
+                delay = min(30, delay * attempts[key])
+                if attempts[key] >= round_limit:
+                    row["submit_deferred"] = True
+            else:
+                row.pop("submit_deferred", None)
+                retry_limits.pop(key, None)
             retry_after[key] = time.monotonic() + delay
             row["error"] = (str(exc) if isinstance(exc, (CloudHTTPError, CloudServiceError)) else
                             f"Cloud attempt interrupted ({type(exc).__name__}); retained for resumable retry.")
-            if isolated and row["state"] != "TRANSFER_RETRY":
-                retry_limits[key] = max(3, retries)
-            elif not isolated:
-                retry_limits.pop(key, None)
         worker.save(row)
         worker.logger.warning("%s: %s", row["asset_id"], row["error"])
         halted = halted or worker.config.upload.fail_fast
@@ -155,6 +169,9 @@ def run_parallel(worker, items, deadline):
             new_slots = max_tasks + 1 - len(pending_rows)
             if stream is not None and not stream.has_batch_slot(pending_rows):
                 new_slots = 0
+            if getattr(worker, "exclusive_retry_asset", "") and any(
+                    r["asset_id"] == worker.exclusive_retry_asset for r in pending_rows):
+                new_slots = 0
             candidates = [r for r in pending_rows
                           if r["state"] in {"PREPARED", "TRANSFERRING"}
                           and r["asset_id"] not in worker._transfers_in_flight and eligible(r, "transfer")]
@@ -203,8 +220,9 @@ def run_parallel(worker, items, deadline):
                 wait(futures, timeout=min(poll, 1), return_when=FIRST_COMPLETED)
                 continue
             pending = worker.rows(pending_only=True)
-            if not remaining and (not pending or (worker.config.upload.completion_mode == "submit_and_continue"
-                                                  and all(r["state"] == "INGESTING" for r in pending))):
+            if not remaining and all(deferred_submission(r) or
+                                     (worker.config.upload.completion_mode == "submit_and_continue"
+                                      and r["state"] == "INGESTING") for r in pending):
                 if not closed:
                     stream.wait(min(poll, 1))
                     continue

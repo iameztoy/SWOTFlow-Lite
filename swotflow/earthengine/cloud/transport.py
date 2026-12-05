@@ -15,6 +15,9 @@ class CloudHTTPError(RuntimeError):
 
 class CloudServiceError(RuntimeError):
     """Actionable service diagnostics without bearer URLs or credential values."""
+    def __init__(self, message, *, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class TransferInterrupted(RuntimeError):
@@ -23,7 +26,8 @@ class TransferInterrupted(RuntimeError):
 
 def transient_transfer_error(error):
     return (isinstance(error, (TransferInterrupted, ConnectionError, TimeoutError))
-            or isinstance(error, CloudHTTPError) and (error.status in {408, 429} or 500 <= error.status < 600))
+            or isinstance(error, (CloudHTTPError, CloudServiceError)) and error.status is not None
+            and (error.status in {408, 429} or 500 <= error.status < 600))
 
 
 def safe_service_message(error):
@@ -252,7 +256,8 @@ class GoogleTransport:
                 message = response.json()["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = "No service message returned."
-            raise CloudServiceError(f"EE ingestion request: HTTP {response.status_code}. {safe_service_message(message)}")
+            raise CloudServiceError(f"EE ingestion request: HTTP {response.status_code}. {safe_service_message(message)}",
+                                    status=response.status_code)
         return response.json().get("name")
 
     def operation(self, name):

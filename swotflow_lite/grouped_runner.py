@@ -1,8 +1,7 @@
 """Execute one bounded native zone/hemisphere batch with the shared stage engines.
 
-All selected bands reach extraction before the common mosaic stage. No per-tile
-mosaic or upload is created along the way. Scientific receipts still own Resume
-and deletion decisions; this module only schedules their existing operations.
+Each native mosaic requires its complete group of selected sources. Other passes
+can prepare independently. Scientific receipts govern Resume and deletion.
 """
 from __future__ import annotations
 
@@ -20,7 +19,7 @@ from swotflow.verification.pipeline import VerificationStore, catalogue_selectio
 from swotflow.verification.resume import verified_resume_stages
 from swotflow.verification.download import assert_project_not_reset
 from swotflow.verification.file_cache import CleanupHashCache
-from swotflow_lite.grouping import HEMISPHERE, batch_tiles, input_groups
+from swotflow_lite.grouping import HEMISPHERE, batch_tiles, configure_batch_execution, input_groups
 from swotflow_lite.overlap import completion_mode
 
 
@@ -39,9 +38,7 @@ def group_config(project: object, batch: dict, folder: Path, automatic: bool) ->
     # Raw/extracted cleanup is explicitly member-scoped below. Do not mistake the
     # output's N/S hemisphere token for a source latitude-band tile.
     config['automation']['yearly_batch'] = False
-    if batch.get("local_holds") or batch.get("unverified_sources"):
-        from swotflow.verification.pipeline import digest
-        config["automation"]["lite_reuse_complete_mosaics"] = digest(batch["expected"])
+    configure_batch_execution(config, batch, folder)
     return config
 
 

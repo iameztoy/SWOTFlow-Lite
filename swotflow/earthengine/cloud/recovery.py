@@ -17,10 +17,24 @@ def ee_file_failure(error):
     return ""
 
 
+def saved_submission(row):
+    """Only these receipts prove the original EE request ID was sent on the wire."""
+    return (row["state"] == "SUBMITTING" and not row.get("operation") and not row.get("manual_import")
+            and not row.get("deleted_at") and bool(row.get("generation") and row.get("request_id")
+                                                    and row.get("submitted_at"))
+            and type(row.get("submitted_numeric_orbit_ids")) is bool)
+
+
+def deferred_submission(row):
+    return bool(row.get("submit_deferred")) and saved_submission(row)
+
+
 def independent_upload(row):
     """Read the durable evidence for a file that can wait while other mosaics proceed."""
     if row.get("manual_import"):
         return False
+    if deferred_submission(row):
+        return True
     if row["state"] == "WAITING_CAP":
         return not any(row.get(k) for k in ("generation", "operation", "submitted_at"))
     if row["state"] == "LOCAL_RETRY" and row.get("capacity_pending"):

@@ -1,8 +1,8 @@
-# SWOTFlow Lite v0.14.3
+# SWOTFlow Lite v0.15.0
 
 Use **Check for updates…** at the top right to install a published Lite release. Older ZIP installations can enable this once with the release's **Enable_Lite_Updates.pyz**.
 
-In **Process → Fully automatic**, enabling **Prepare one batch ahead on disk during Cloud uploads** also uploads each verified mosaic while the rest of the batch is still processing. **Statistics → Tiles and dates → Processing batches** shows how many are ingesting and verified.
+In **Process**, **Extract and mosaic verified groups while NASA downloads continue** lets a complete date/pass group start as soon as its NASA inputs have been verified. In **Fully automatic**, enable **Prepare one batch ahead on disk during Cloud uploads** to send finished mosaics to Earth Engine during local processing. Lite checks for an earlier interrupted transfer at each later batch handoff. **Statistics → Tiles and dates → Processing batches** shows how many mosaics are ingesting and verified.
 
 New Earth Engine mosaic names show the lowest and highest processing versions among their NASA inputs, for example `_MIN-PIC0-02_MAX-PGD0-01`. You can also filter the image properties `swot_processing_min` and `swot_processing_max`. The local mosaic manifest lists every contributing version.
 
@@ -19,7 +19,7 @@ A separate desktop application for native 100 m SWOT processing and ordinary Ear
 ## Two routes
 
 - **Prepare locally:** download, verify, extract and mosaic; keep prepared mosaics for manual browser upload. Export a batch plan, upload its TIFFs to the exact listed bucket folder, then use **Import / Resume bucket batch**.
-- **Fully automatic:** complete one bounded batch, upload finished mosaics with editable concurrency, ingest each into EE, verify metadata/provenance, clean owned Cloud copies and optionally local mosaics, then continue.
+- **Fully automatic:** prepare bounded batches, upload finished mosaics with editable concurrency, verify each EE ingestion and its provenance, then clean owned Cloud copies and optionally local mosaics.
 
 NASA catalogue snapshots, preferred-version selection, downloaded filenames, source checksums, acquisition times, paired elevation/quality mosaicking, recovery and Statistics reuse the verified GeeUp v0.9.1 engine. See [engine provenance](ORIGIN.md).
 

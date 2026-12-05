@@ -140,6 +140,7 @@ def snapshot(project: object) -> dict:
                "Lite mosaics awaiting bucket transfer retry":str(sum(r["state"] == "TRANSFER_RETRY" for r in cloud)),
                "Lite mosaics waiting locally for staging capacity":str(sum(r["state"] == "WAITING_CAP" or r.get("capacity_pending", False) for r in cloud)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
+               "Lite group processing during NASA downloads": "enabled" if project.config["lite"].get("process_verified_groups", True) else "disabled",
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":checked_pipeline_state(plan.get('pipeline',{}).get('state','sequential'), rows),
                "Lite originals represented in last verified EE assets":str(verified),

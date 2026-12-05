@@ -1,5 +1,6 @@
 """Bounded transfer scheduling, ownership, recovery and accounting regressions."""
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import threading
@@ -77,6 +78,160 @@ class CloudParallelTests(unittest.TestCase):
     def run_worker(self):
         with mock.patch.object(self.worker, 'build_upload_plan', return_value=self.items):
             return self.worker._run()
+
+    def two_batch_plan(self):
+        self.add_items(2)
+        first, following = self.items
+        batches = []
+        for batch, item in zip(("first", "following"), self.items):
+            source = item.local_file.with_suffix(".nc").name.replace("_MOSA_", "_001F_")
+            proof = self.worker.store.artifact(item.local_file)
+            proof["sources"] = {source: {"algorithm": "sha256", "hash": "1" * 64}}
+            with self.worker.store.connection(True) as db:
+                db.execute("INSERT INTO artifacts(path,stage,utc,payload) VALUES (?,?,?,?)",
+                           (proof["path"], "mosaic", proof["utc"], json.dumps(proof)))
+            batches.append({"id": batch, "tile": "UTM35L", "expected": proof["sources"]})
+        plan = self.config.mosaic_manifest_csv.parent / "lite_plan.json"
+        plan.write_text(json.dumps({"batches": batches}), encoding="utf-8")
+        self.config.lite_project = True
+        self.config.upload.fail_fast = False
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.config.upload.retry_attempts = 1
+        self.transport.complete_after = 0
+        self.worker.lite_batch_id = "first"
+        self.items = [first]
+        return first, following
+
+    def interrupt_first_batch(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        first, following = self.two_batch_plan()
+        with mock.patch.object(self.transport, "upload_isolated", side_effect=TransferInterrupted()) as send:
+            self.assertEqual(self.run_worker(), 2)
+        self.assertEqual(send.call_count, 3)
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual(row["state"], "TRANSFER_RETRY")
+        self.assertFalse(self.transport.requests)
+        self.worker.lite_batch_id = "following"
+        self.items = [following]
+        proof = self.worker.store.artifact(following.local_file)
+        self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+        return first, following, row
+
+    def test_interrupted_ee_post_recovers_original_operation_while_other_batches_progress(self):
+        from swotflow.earthengine.cloud.recovery import deferred_submission, release_staging
+        from swotflow.earthengine.cloud.transport import CloudServiceError
+        from swotflow_lite.grouping import PlannedGroups
+        from swotflow_lite.overlap import deferred_sources, submitted_sources
+        first, following = self.two_batch_plan()
+        original_submit = self.transport.submit
+        first_requests = []
+        def lose_response(request_id, manifest):
+            operation = original_submit(request_id, manifest)
+            if manifest["name"] == first.asset_id:
+                first_requests.append(request_id)
+                if len(first_requests) <= 4:
+                    raise CloudServiceError("EE ingestion request: HTTP 502.", status=502)
+            return operation
+        with mock.patch.object(self.transport, "submit", side_effect=lose_response):
+            self.assertEqual(self.run_worker(), 2)
+            pending = self.worker.journal.get(first.asset_id)
+            self.assertTrue(deferred_submission(pending))
+            self.assertFalse(release_staging(self.worker, pending))
+            self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "0")
+            self.assertEqual(len(self.transport.objects), 1)
+            plan = json.loads((self.config.mosaic_manifest_csv.parent / "lite_plan.json").read_text())
+            self.assertEqual(deferred_sources([pending], PlannedGroups(plan)), plan["batches"][0]["expected"])
+            self.assertFalse(submitted_sources([pending]))
+            self.worker.lite_batch_id = "following"
+            self.items = [following]
+            proof = self.worker.store.artifact(following.local_file)
+            self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+            self.assertEqual(self.run_worker(), 0)
+            self.assertEqual(self.worker.journal.get(following.asset_id)["state"], "VERIFIED")
+            self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "SUBMITTING")
+            self.assertTrue(first.local_file.exists())
+            self.worker.lite_batch_id = "next"
+            self.items = []
+            self.assertEqual(self.run_worker(), 0)
+        done = self.worker.journal.get(first.asset_id)
+        self.assertEqual(done["state"], "VERIFIED")
+        self.assertEqual(done["receipt"], pending["receipt"])
+        self.assertEqual(first_requests, [pending["request_id"]] * 5)
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertEqual(len(self.transport.operations), 2)
+        self.assertFalse(self.transport.objects)
+        self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "2")
+
+    def test_following_batch_recovers_previous_mosaic_under_one_slot_and_accounts_once(self):
+        first, following, parked = self.interrupt_first_batch()
+        self.config.lite_max_pending_batches = 1
+        self.assertEqual(self.run_worker(), 0)
+        verified = self.worker.journal.get(first.asset_id)
+        self.assertEqual((verified["state"], verified["interbatch_rounds"], verified["last_retry_batch"]),
+                         ("VERIFIED", 1, "following"))
+        for key in ("request_id", "secret_id", "receipt", "sha256"):
+            self.assertEqual(verified[key], parked[key])
+        self.assertEqual(set(self.transport.assets), {first.asset_id, following.asset_id})
+        self.assertLess(self.transport.events.index(("delete", first.asset_id)),
+                        self.transport.events.index(("transfer", following.asset_id)))
+        self.assertEqual(len(set(self.transport.requests)), 2)
+        self.assertFalse(self.transport.objects)
+        metrics = cloud_metrics(self.config.artifacts.report_csv)
+        self.assertEqual(metrics["Cloud mosaics retried in later batches"], "1")
+        self.assertEqual(metrics["Cloud EE ingestions verified"], "2")
+        self.items = []
+        self.assertEqual(self.run_worker(), 0)
+        self.assertEqual(len(self.transport.requests), 2)
+
+    def test_repeat_interruption_waits_for_another_handoff_without_blocking_healthy_mosaic(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        from swotflow_lite.transfer_retry import due
+        first, following, parked = self.interrupt_first_batch()
+        def sometimes(row, *args):
+            if row["asset_id"] == first.asset_id:
+                raise TransferInterrupted()
+            return self.transport.upload(row, *args)
+        with mock.patch.object(self.transport, "upload_isolated", side_effect=sometimes) as send:
+            self.assertEqual(self.run_worker(), 0)
+            self.assertEqual(send.call_count, 2)
+            self.items = []
+            self.assertEqual(self.run_worker(), 0)
+            self.assertEqual(send.call_count, 2)
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual((row["state"], row["transfer_interruptions"], row["interbatch_rounds"]),
+                         ("TRANSFER_RETRY", 4, 1))
+        self.assertEqual(row["request_id"], parked["request_id"])
+        self.assertEqual(set(self.transport.assets), {following.asset_id})
+        self.assertTrue(first.local_file.exists())
+        now = datetime.now(timezone.utc)
+        self.assertFalse(due(row, "next", now))
+        self.assertTrue(due(row, "next", now + timedelta(minutes=6)))
+        for overrides in ({"state": "INGESTING"}, {"operation": "active"}, {"submitted_at": "unknown"},
+                          {"manual_import": {"id": "manual"}}, {"generation": "unknown"},
+                          {"deferred_at": ""}):
+            self.assertFalse(due({**row, **overrides}, "next", now + timedelta(days=1)))
+
+    def test_released_interrupted_transfer_waits_for_bytes_and_keeps_ingestion_identity(self):
+        from swotflow.earthengine.cloud.recovery import release_staging
+        from swotflow_lite.transfer_retry import admit_interrupted_transfer
+        first, following, parked = self.interrupt_first_batch()
+        # A transfer can create the object even when the final response was lost.
+        self.transport.upload(parked, first.local_file, self.worker.secrets)
+        self.assertTrue(release_staging(self.worker, parked))
+        original = self.worker.cloud
+        self.worker.cloud = replace(original, staging_limit_gib=1e-12)
+        admit_interrupted_transfer(self.worker)
+        self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "LOCAL_RETRY")
+        self.worker.cloud = original
+        self.worker.ee_operations_by_asset[first.asset_id] = "unknown operation"
+        admit_interrupted_transfer(self.worker)
+        self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "LOCAL_RETRY")
+        self.worker.ee_operations_by_asset.clear()
+        self.assertEqual(self.run_worker(), 0)
+        recovered = self.worker.journal.get(first.asset_id)
+        self.assertEqual((recovered["state"], recovered["request_id"]), ("VERIFIED", parked["request_id"]))
+        self.assertNotEqual(recovered["secret_id"], parked["secret_id"])
+        self.assertEqual(set(self.transport.assets), {first.asset_id, following.asset_id})
 
     def test_eight_transfers_overlap_but_only_main_thread_writes_history(self):
         self.assert_parallel_transfers(8)

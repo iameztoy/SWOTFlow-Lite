@@ -226,6 +226,9 @@ class AutomationRunState:
     year_batches: list[dict[str, Any]] = field(default_factory=list)
     stop_reason: str = ""
     deferred_uploads: list[dict[str, Any]] = field(default_factory=list)
+    # Only the current controller can consume these. Crash recovery always uses
+    # the persisted NASA, extraction, mosaic and EE evidence instead.
+    prepared_stages: dict[tuple[Path, str], AutomationStageResult] = field(default_factory=dict, repr=False)
 
     @property
     def csv_path(self) -> Path:
@@ -1161,11 +1164,12 @@ def execute_download_result(
                 if progress_callback is not None:
                     progress_callback(tile, "download", "running", f"[{current}/{total}] {progress_message}" if total > 0 else progress_message)
 
-            result = run_download(
-                download_config,
-                progress_callback=report_progress,
-                stop_event=stop_event,
-            )
+            if state.config.base_config.get("automation", {}).get("lite_stream_groups"):
+                from swotflow_lite.group_pipeline import download_and_prepare
+                result = download_and_prepare(state, tile, tile_config_path, download_config,
+                                              report_progress, progress_callback, stop_event, run_download)
+            else:
+                result = run_download(download_config, progress_callback=report_progress, stop_event=stop_event)
             status, message, return_code = summarize_download_result(result)
             log_handle.write(f"{message}\n")
             return AutomationStageResult(
@@ -1659,6 +1663,9 @@ def execute_command_result(
     progress_callback: ProgressCallback | None = None,
 ) -> AutomationStageResult:
     """Run one command stage and return its result."""
+    completed = state.prepared_stages.pop((tile_config_path, stage), None)
+    if completed is not None:
+        return completed
     started = now_text()
     command, env = stage_command(stage, tile_config_path, gdal_python)
     log_path = tile_config_path.parent / f"{stage}.log"

@@ -15,7 +15,7 @@ from swotflow.project.lock import automation_lock
 from swotflow.earthengine.cloud.journal import read_rows
 from swotflow_lite.planner import science_identity
 from swotflow_lite.project import validate, write_json, lite_lock
-from swotflow_lite.grouping import HEMISPHERE, project_groups
+from swotflow_lite.grouping import HEMISPHERE, configure_batch_execution, project_groups
 from swotflow_lite import overlap
 from swotflow_lite.download_recovery import batch_attempts, pending_source
 
@@ -212,19 +212,16 @@ def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosai
     from swotflow.processing.mosaic import MOSAIC_READY_PREFIX
 
     def stage_progress(tile, stage, status, message):
-        if stage == "mosaic" and message.startswith(MOSAIC_READY_PREFIX):
+        if stage.rsplit("/", 1)[-1] == "mosaic" and MOSAIC_READY_PREFIX in message:
             if on_mosaic_ready is not None:
-                on_mosaic_ready(message[len(MOSAIC_READY_PREFIX):])
+                on_mosaic_ready(message.split(MOSAIC_READY_PREFIX, 1)[1])
         else:
             progress(f"{tile} / {stage}: {message}")
 
     if config['mosaic'].get('grouping_mode') == HEMISPHERE:
         from swotflow_lite.grouped_runner import run_group_batch
         return run_group_batch(project,batch,folder,automatic,stop,progress,stage_progress=stage_progress)
-    from swotflow.verification.pipeline import digest
-    base.setdefault("automation", {})["lite_expected_sources_sha256"] = digest(batch["expected"])
-    if batch.get("local_holds") or batch.get("unverified_sources"):
-        base["automation"]["lite_reuse_complete_mosaics"] = base["automation"]["lite_expected_sources_sha256"]
+    configure_batch_execution(base, batch, folder)
     automation.deferred_download_retry_passes = 0  # Lite schedules the retry after other batches.
     previous = engine.load_automation_run_state(state_path) if state_path.exists() else None
     return engine.run_automation(automation, preflight_state=previous, stop_event=stop,

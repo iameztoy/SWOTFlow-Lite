@@ -12,7 +12,7 @@ from swotflow.processing import automation, download, mosaic
 from swotflow.verification.pipeline import digest, expected_checksum, VerificationStore
 from swotflow_lite import lookahead, partial_batch, project as model, runner
 from swotflow_lite.download_recovery import pending_source
-from swotflow_lite.grouping import EXACT, HEMISPHERE
+from swotflow_lite.grouping import EXACT, HEMISPHERE, input_groups
 from tests.test_download_tool import FakeEarthaccess, FakeGranule
 from tests.test_lite_grouping import name
 
@@ -90,6 +90,95 @@ class PartialBatchTests(unittest.TestCase):
         self.batch = dict(id="case", tile="UTM35S" if grouping == HEMISPHERE else self.tiles[0],
             tiles=self.tiles, grouping_mode=grouping,
             start=self.day, end=self.day, expected={c["filename"]:expected_checksum(c) for c in candidates})
+        self.batch["groups"] = len(input_groups(self.batch["expected"], grouping))
+
+    def run_overlapping_fixture(self, *, interrupt=False):
+        self.catalogue()
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True)
+        stop, first_mosaic = threading.Event(), threading.Event()
+        service = FakeEarthaccess([])
+        transfers, notifications = [], []
+        first_group = set(next(iter(input_groups(self.batch["expected"], self.batch["grouping_mode"]).values())))
+        logs = self.project.root / "00_logs"
+        def copy(granules, local_path, **kwargs):
+            names = [g.name for g in granules]
+            transfers.append(names)
+            for n in names:
+                if n not in first_group and not first_mosaic.wait(45):
+                    raise RuntimeError("The first group did not finish while the same NASA call was still downloading.")
+                (Path(local_path) / n).write_bytes(self.bytes[n])
+            return [str(Path(local_path) / n) for n in names]
+        def mosaic_ready(filename):
+            path = Path(self.config["processing"]["mosaics"]) / filename
+            proof = VerificationStore(logs).artifact(path)
+            self.assertTrue(path.is_file())
+            notifications.append(frozenset(proof["sources"]))
+            if not first_mosaic.is_set():
+                self.assertEqual(notifications[-1], first_group)
+                self.assertFalse(any((self.raw / n).exists() for n in set(self.names) - first_group))
+                if interrupt:
+                    stop.set()
+                first_mosaic.set()
+        service.download = copy
+        with mock.patch.object(download, "import_earthaccess", return_value=service), \
+                mock.patch.object(download, "ensure_authenticated"), \
+                mock.patch.object(automation, "build_download_preview", return_value=self.preview), \
+                mock.patch.object(download, "build_download_preview", return_value=self.preview):
+            def execute():
+                return runner.execute_batch(self.project, self.batch, self.folder, False, stop,
+                                            lambda _: None, on_mosaic_ready=mosaic_ready)
+            state = execute()
+            self.assertTrue(first_mosaic.is_set(), state.errors)
+            self.assertEqual(set(transfers[0]), set(self.names))
+            if interrupt:
+                self.assertTrue(state.stopped)
+                self.assertEqual(len(notifications), 1)
+                stop.clear()
+                state = execute()
+            self.assertFalse(state.errors, state.errors)
+            self.assertFalse(state.stopped)
+            self.assertEqual(sorted(n for wave in transfers for n in wave), sorted(self.names))
+            proofs = [p for p in VerificationStore(logs).artifacts().values() if p["stage"]=="mosaic"]
+            self.assertEqual({frozenset(p["sources"]) for p in proofs},
+                             {frozenset(g) for g in input_groups(self.batch["expected"], self.config["mosaic"]["grouping_mode"]).values()})
+            saved = {p["path"]: Path(p["path"]).stat().st_mtime_ns for p in proofs}
+            self.assertFalse(list(self.raw.glob("*.nc")))
+            self.assertFalse(list(Path(self.config["processing"]["extracted_geotiffs"]).glob("*.tif")))
+            with mock.patch.object(automation, "execute_download_result", side_effect=AssertionError("Resume downloaded again")):
+                self.assertFalse(execute().errors)
+            self.assertEqual(saved, {p: Path(p).stat().st_mtime_ns for p in saved})
+
+    def test_complete_group_mosaics_while_later_nasa_transfer_is_blocked(self):
+        self.run_overlapping_fixture()
+
+    def test_group_admission_pins_every_checksum_and_honors_the_off_switch(self):
+        from swotflow_lite.grouped_runner import group_config
+        from swotflow_lite.group_pipeline import VerifiedGroups
+        self.catalogue()
+        config = group_config(self.project, self.batch, self.folder, False)
+        groups = VerifiedGroups(config, self.project.root)
+        ordered = groups.select(self.preview)
+        self.assertEqual(set(ordered), set(self.batch["expected"]))
+        groups.verified(ordered[:1])
+        self.assertTrue(groups.ready.empty())
+        self.config["lite"]["process_verified_groups"] = False
+        self.assertFalse(group_config(self.project, self.batch, self.folder, False)["automation"]["lite_stream_groups"])
+        self.batch["expected"][ordered[0]] = {**self.batch["expected"][ordered[0]], "hash": "0"*32}
+        changed = VerifiedGroups(group_config(self.project, self.batch, self.folder, False), self.project.root)
+        with self.assertRaisesRegex(ValueError, "differ from the saved"):
+            changed.select(self.preview)
+        self.assertTrue(changed.ready.empty())
+
+    def test_interruption_after_first_verified_group_preserves_resume_and_cleanup(self):
+        self.run_overlapping_fixture(interrupt=True)
+
+    def test_exact_tile_year_callback_streams_complete_groups(self):
+        self.tiles = ["UTM35L"]
+        self.config["download"]["utm_tiles"] = self.tiles
+        self.config["mosaic"]["grouping_mode"] = EXACT
+        self.names[1] = name("UTM35L", scene="002F", orbit="555")
+        self.bytes = {n:self.orig.read_bytes() for n in self.names}
+        self.run_overlapping_fixture()
 
     def exercise(self, failure):
         held, companion, healthy = self.names

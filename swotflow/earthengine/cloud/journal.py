@@ -102,6 +102,8 @@ def cloud_metrics(report_path, destination=""):
         "Cloud staging copies removed": str(sum(bool(r.get("deleted_at")) for r in rows)),
         "Cloud released to local retry (awaiting ingestion)": str(sum(r["state"] == "LOCAL_RETRY" for r in rows)),
         "Cloud interrupted transfers awaiting retry": str(sum(r["state"] == "TRANSFER_RETRY" for r in rows)),
+        "Cloud mosaics retried in later batches": str(sum(bool(r.get("interbatch_rounds")) for r in rows)),
+        "Cloud EE submission responses awaiting retry": str(sum(r["state"] == "SUBMITTING" and bool(r.get("submit_deferred")) for r in rows)),
         "Cloud recorded staging GiB (excludes soft delete)": f"{sum(r['size'] for r in rows if r.get('generation') and not r.get('deleted_at')) / 2**30:.3f}",
         "Cloud reserved GiB (includes pending transfers)": f"{sum(r['size'] for r in rows if not r.get('deleted_at') and r['state'] != 'WAITING_CAP') / 2**30:.3f}",
     }

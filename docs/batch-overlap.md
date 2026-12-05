@@ -1,4 +1,8 @@
-# Batch overlap and worker tuning — v0.14.3
+# Batch overlap and worker tuning — v0.15.0
+
+The **Preparation window** controls how dates are packed for one selected UTM zone/hemisphere. **Calendar month** starts a fresh window each month. **Calendar year** starts one each year. Lite can split either window at the target mosaic count or source size, keeping a single acquisition day together. NASA catalogue searches can span a year even when processing is monthly.
+
+**Extract and mosaic verified groups while NASA downloads continue** starts enabled for both processing modes. Each mosaic needs all preferred sources for its date, cycle, pass and grid. Lite verifies the saved catalogue selection, checks the source bytes and can send complete groups to the existing extraction and mosaic workers while the next network transfer runs. A missing input holds its own group. Resume reuses verified mosaics, including those finished before a stop.
 
 In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
 
@@ -14,7 +18,7 @@ Cloud copies are checked/deleted during upload and between local batches. If ing
 
 ### Prepare one batch ahead on disk
 
-In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to upload each finished mosaic while the rest of the batch is being mosaicked or cleaned. The option defaults to off. Download and extraction run as batch stages. When a TIFF is ready, Lite checks its bytes, processing settings, extraction receipts and complete planned NASA source list. One Cloud publisher handles ready mosaics in order of availability and reserves space for each entire file before transfer.
+In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to send each finished mosaic while other groups are processing or being cleaned. The option defaults to off. For example, with monthly batches the app can be publishing September while October prepares locally. When a TIFF is ready, Lite checks its bytes, processing settings, extraction receipts and complete planned NASA source list. One Cloud publisher handles ready mosaics and reserves space for each entire file before transfer.
 
 Ready TIFFs wait on local disk when a limit is reached. The configured staging cap (3 GiB by default) includes reserved and uploaded bytes. The streaming queue can reserve one extra TIFF beyond the configured EE slots, subject to the byte cap. Following verified ingestion, the publisher can remove the matching bucket generation and reuse the space. The next batch can prepare during these transfers. Network speed, local preparation and EE scheduling determine the actual gap between submissions.
 
@@ -22,9 +26,11 @@ Statistics → Tiles and dates → Processing batches lists ingesting and verifi
 
 When an individual NASA input fails to download or extract, its entire date/pass mosaic waits. Other complete mosaic groups in the same window can finish. Lite retries missing downloads once after the other windows. Statistics lists the affected originals under Files and lineage. A catalogue change or a conflicting source receipt requires review before publication.
 
-A temporary bucket transfer gets at least three attempts. Independent files continue, and a catch-up pass reuses the saved transfer session. A TIFF that cannot fit under the staging cap waits on disk. A matching Earth Engine ingestion receipt is still required for final mosaic cleanup.
+A temporary bucket transfer gets at least three initial attempts. Each later batch publisher can retry one eligible interrupted transfer from an earlier batch, using the same ingestion request ID and any reusable transfer session. Repeated interruptions introduce a 5–60 minute backoff. The final catch-up pass handles outstanding work. Files with active or uncertain EE submissions go through reconciliation. A TIFF that cannot fit under the staging cap waits on disk. A matching Earth Engine ingestion receipt is still required for final mosaic cleanup.
 
 ## Worker controls
+
+If EE returns a temporary error during a submission with a saved request ID, Lite reconciles the asset and retries that same request. After the initial attempts, the next publisher can try again while other files use the remaining slots. The unresolved request still reserves one ingestion slot and its staged bytes. An ambiguous legacy submission without a proven request ID needs review. Verification and cleanup require the matching EE asset.
 
 | Control | What it means | How to tune |
 |---|---|---|
@@ -36,7 +42,7 @@ A temporary bucket transfer gets at least three attempts. Independent files cont
 | Maximum active EE ingestions | Outstanding ingestions admitted by the app | Independent of transfers; keep the current setting until measured server behavior supports increasing it. The server may queue admitted tasks. |
 | Maximum unfinished ingestion batches | Batches allowed to remain unfinished across local preparation | Two is a conservative starting point; additional batches retain more work and require more storage. |
 
-More workers divide shared bandwidth and resources; they do not multiply them. Available files, groups and byte limits can reduce actual concurrency below a selected ceiling. Download, extraction and mosaicking remain staged within one local batch, so their worker counts are not all active simultaneously. Lossless mosaic compression uses one codec thread per worker to avoid nested compression oversubscription.
+The workers share bandwidth, CPU and disk. Downloads can overlap extraction or mosaic workers when group processing is enabled. Extraction and mosaicking use successive stages for each group of ready files. Lossless mosaic compression uses one codec thread per worker.
 
 Change worker/overlap settings between runs, then Resume. These are scheduling settings, not scientific settings, so they do not trigger reprocessing of valid receipts. Keep project records and all unverified data. Do not replace application files underneath a running job.
 

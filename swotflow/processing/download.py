@@ -7,6 +7,7 @@ import csv
 import re
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -1438,17 +1439,68 @@ def write_download_report(
     return config.report_csv
 
 
+def transfer_with_verification(config, batch, transfer, verified, stop_event):
+    """Report checksum-matched originals inside one ordinary parallel NASA request."""
+    from swotflow.verification.download import provider_integrity
+    from swotflow.verification.file_cache import content_signature
+    # Earthaccess publishes a finished download to its final path. Check only
+    # expected names and sizes, and send nothing until the provider digest agrees.
+    waiting = {config.output_folder / g.file_name: (g, provider_integrity(g)[0]) for g in batch}
+    observed = {}
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-earthdata") as pool:
+        future = pool.submit(transfer)
+        try:
+            while not wait([future], timeout=1).done:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                ready = []
+                for path, (granule, size) in list(waiting.items()):
+                    try:
+                        if not path.is_file() or path.stat().st_size != size:
+                            continue
+                        signature = content_signature(path)
+                        if signature is None or signature == observed.get(path):
+                            continue
+                        observed[path] = signature
+                        config._verification_cache.pop(str(path.resolve()), None)
+                        if local_complete_path(config, granule) and content_signature(path) == signature:
+                            ready.append(granule)
+                            del waiting[path]
+                    except (OSError, ValueError):
+                        # The writer may still be closing or replacing this file.
+                        # The final download check owns any persistent error.
+                        continue
+                if ready:
+                    verified(ready)
+            return future.result()
+        finally:
+            # Only reuse a completed checksum if the very same file revision
+            # survived transfer completion. Windows timestamps alone are insufficient.
+            for path, signature in observed.items():
+                try:
+                    if path not in waiting and content_signature(path) == signature:
+                        continue
+                except OSError:
+                    pass
+                config._verification_cache.pop(str(path.resolve()), None)
+
+
 def run_download(
     config: DownloadConfig,
     earthaccess_module: Any = None,
     progress_callback: Optional[ProgressCallback] = None,
     stop_event: Any = None,
+    *,
+    on_selection: Optional[Callable[[DownloadPreview], list[str]]] = None,
+    on_verified: Optional[Callable[[list[str]], None]] = None,
 ) -> DownloadResult:
     """Search for matching granules and download missing files."""
     from swotflow.verification.download import assert_project_not_reset
     assert_project_not_reset(effective_manifest_csv(config).parent)
     with download_folder_lock(config.output_folder):
-        return _run_download(config, earthaccess_module, progress_callback, stop_event)
+        if (on_selection or on_verified) and not config.verified_downloads:
+            raise ValueError("Group preparation requires verified NASA downloads.")
+        return _run_download(config, earthaccess_module, progress_callback, stop_event, on_selection, on_verified)
 
 
 def _run_download(
@@ -1456,6 +1508,8 @@ def _run_download(
     earthaccess_module: Any,
     progress_callback: Optional[ProgressCallback],
     stop_event: Any,
+    on_selection=None,
+    on_verified=None,
 ) -> DownloadResult:
     """Run a download while owning its output-folder lock."""
     config._verification_cache.clear()
@@ -1465,6 +1519,7 @@ def _run_download(
         earthaccess_module=earthaccess,
         progress_callback=progress_callback,
     )
+    group_order = on_selection(preview) if on_selection else []
     history = None
     if config.catalog_history_enabled or config.verified_downloads:
         from swotflow.catalog.history import CatalogHistory, history_path
@@ -1524,6 +1579,8 @@ def _run_download(
 
     if history:
         history.transfer(preview.history_scan_id, preview.granules, statuses, "download_plan")
+    if on_verified and config.verified_downloads:
+        on_verified([path.name for path in skipped])
     if to_download:
         if progress_callback is not None:
             progress_callback(
@@ -1553,6 +1610,18 @@ def _run_download(
 
     stopped = False
     completed_attempts = 0
+    # Keep a pass's latitude bands together even when NASA sorts filenames by tile.
+    if group_order:
+        priority = {name: index for index, name in enumerate(group_order)}
+        to_download.sort(key=lambda g: priority[g.file_name])
+
+    def report_verified(granules):
+        for g in granules:
+            statuses[g.identity] = ("DOWNLOADED", str(config.output_folder / g.file_name))
+        if history:
+            history.transfer(preview.history_scan_id, granules, statuses, "files_verified")
+        on_verified([g.file_name for g in granules])
+
     for batch in chunks(to_download, config.batch_size):
         if stop_event is not None and stop_event.is_set():
             stopped = True
@@ -1563,6 +1632,7 @@ def _run_download(
             break
         for granule in batch:
             move_incomplete_download(config, granule)
+            config._verification_cache.pop(str((config.output_folder / granule.file_name).resolve()), None)
         if history:
             history.transfer(preview.history_scan_id, batch, {}, "batch_started")
         if progress_callback is not None:
@@ -1571,17 +1641,18 @@ def _run_download(
             else:
                 message = f"Step 4/4: downloading batch of {len(batch)} files"
             progress_callback(completed_attempts, total, message)
-        try:
-            paths = earthaccess.download(
+        def transfer():
+            return earthaccess.download(
                 [granule.source for granule in batch],
                 local_path=str(config.output_folder),
                 threads=config.threads,
                 show_progress=False,
             )
+        try:
+            paths = (transfer_with_verification(config, batch, transfer, report_verified, stop_event)
+                     if on_verified and len(batch) > 1 else transfer())
             normalized_paths = [Path(path) for path in paths or []]
             downloaded_files.extend(normalized_paths)
-            for granule in batch:  # A transfer may rewrite bytes without changing file timestamps.
-                config._verification_cache.pop(str((config.output_folder / granule.file_name).resolve()), None)
             for granule in batch:
                 complete_path = local_complete_path(config, granule)
                 if complete_path is not None:
@@ -1594,8 +1665,6 @@ def _run_download(
                 else f"Step 4/4: finished batch of {len(batch)} files"
             )
         except Exception as exc:
-            for granule in batch:
-                config._verification_cache.pop(str((config.output_folder / granule.file_name).resolve()), None)
             for granule in batch:
                 complete_path = local_complete_path(config, granule)
                 if complete_path is not None:
@@ -1610,6 +1679,8 @@ def _run_download(
             )
         if history:
             history.transfer(preview.history_scan_id, batch, statuses, "batch_finished")
+        if on_verified and config.verified_downloads:
+            on_verified([g.file_name for g in batch if statuses[g.identity][0] == "DOWNLOADED"])
         completed_attempts += len(batch)
         if progress_callback is not None:
             progress_callback(completed_attempts, total, message)

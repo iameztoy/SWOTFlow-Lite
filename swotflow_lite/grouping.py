@@ -67,6 +67,21 @@ def input_groups(expected: dict, mode: str = HEMISPHERE) -> dict:
     return expected_mosaic_groups(expected, config)
 
 
+def configure_batch_execution(config: dict, batch: dict, folder: Path) -> None:
+    """Pin the selected originals and pass scheduling options to local workers."""
+    from swotflow.verification.pipeline import digest
+    settings = config.setdefault("automation", {})
+    fingerprint = digest(batch["expected"])
+    settings["lite_expected_sources_sha256"] = fingerprint
+    settings["lite_batch_id"] = batch["id"]
+    settings["lite_stream_groups"] = (config.get("lite", {}).get("process_verified_groups", True)
+                                      and batch.get("groups", 0) > 1)
+    prior_work = any((folder.parent / mode / "automation_run.json").is_file()
+                     for mode in (folder.name, "prepare", "automatic"))
+    if (settings["lite_stream_groups"] and prior_work) or batch.get("local_holds") or batch.get("unverified_sources"):
+        settings["lite_reuse_complete_mosaics"] = fingerprint
+
+
 def protect_started_groups(old: dict, batches: list[dict]) -> None:
     """Refuse implicit replacement when an added band changes an existing mosaic."""
     protected = {}
