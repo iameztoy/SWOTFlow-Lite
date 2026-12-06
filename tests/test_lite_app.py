@@ -31,6 +31,45 @@ class LiteAppTests(unittest.TestCase):
         self.app=None; self.root=None
         gc.collect()
 
+    def test_nasa_dialog_masks_password_and_remember_is_opt_in(self):
+        from swotflow_lite import earthdata_ui as ui
+        dialog = ui.SignInDialog.__new__(ui.SignInDialog)
+        tk.Toplevel.__init__(dialog, self.root)
+        dialog.withdraw()
+        try:
+            with mock.patch.object(ui.session.credentials, "exists", return_value=False):
+                dialog.body(dialog)
+            self.assertFalse(dialog.remember.get())
+            self.assertTrue(dialog.password.cget("show"))
+            dialog.user.insert(0, "test-user")
+            dialog.password.insert(0, "dummy-password")
+            self.assertTrue(dialog.validate())
+            dialog.apply()
+            action, login, remember = dialog.result
+            self.assertEqual((action, login.username, remember), ("sign_in", "test-user", False))
+            self.assertNotIn("dummy-password", repr(dialog.result))
+        finally:
+            dialog.destroy()
+
+    def test_nasa_sign_in_can_be_corrected_during_a_run_without_modifying_project(self):
+        from swotflow_lite import earthdata_ui as ui
+        config = self.project.root / "project.yaml"
+        original = config.read_bytes()
+        self.app.busy = True
+        login = ui.Login("test-user", "dummy-password")
+        with mock.patch.object(ui, "SignInDialog") as dialog, mock.patch.object(ui.session, "sign_in") as sign_in:
+            dialog.return_value.result = ("sign_in", login, False)
+            self.app.nasa_button.invoke()
+            kind, (finish, result) = self.app.events.get(timeout=5)
+            self.assertEqual(kind, "ui_result")
+            finish(result)
+            sign_in.assert_called_once_with(login, False)
+        self.assertTrue(self.app.busy)
+        self.assertFalse(self.app.stop.is_set())
+        self.assertEqual(config.read_bytes(), original)
+        self.assertNotIn(login.password, str(result))
+        self.assertFalse(self.app.nasa_button.instate(["disabled"]))
+
     def test_update_button_installs_only_after_confirmation_and_can_restart_later(self):
         from swotflow_lite import app_update, update_boot
         from swotflow_lite.update_ui import UpdateDialog

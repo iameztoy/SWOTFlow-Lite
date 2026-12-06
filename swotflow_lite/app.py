@@ -15,7 +15,7 @@ import webbrowser
 from swotflow.earthengine.cloud.config import CloudConfig, project_id_error
 from swotflow.paths import APP_ROOT
 from swotflow.project.model import save_project
-from swotflow.processing.download import normalize_utm_tiles, authenticate
+from swotflow.processing.download import normalize_utm_tiles
 from swotflow.processing.encoding import COMPRESSION_LABELS, COMPRESSION_LABEL_BY_VALUE
 from swotflow_lite import __version__
 from swotflow_lite import project as model, planner, runner, statistics
@@ -236,8 +236,9 @@ class LiteApp:
                                        variable=self.start_after_plan)
         start_option.pack(side="top", anchor="w", pady=(0, 4))
         self.buttons.append(start_option)
-        self.button(self.process_actions, "Authenticate NASA", lambda: self.launch(
-            "NASA sign-in", lambda _: authenticate(strategy="interactive", persist=False), save=False, needs_project=False))
+        from swotflow_lite.earthdata_ui import prompt
+        self.nasa_button = ttk.Button(self.process_actions, text="Authenticate NASA", command=lambda: prompt(self))
+        self.nasa_button.pack(side="left")
         self.button(self.process_actions, "Catalogue / plan", self.catalogue_plan)
         self.button(self.process_actions, "Start / Resume", lambda: self.launch(
             "Processing", lambda p: runner.run(p, self.stop, self.emit, on_progress=self.report_progress), cloud=self.mode.get() == "automatic"))

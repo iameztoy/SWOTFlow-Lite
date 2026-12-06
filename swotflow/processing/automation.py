@@ -110,6 +110,9 @@ def is_retryable_download_message(message: str) -> bool:
 def source_transfer_error(message: str) -> bool:
     """Recognize remote transfer errors without treating filenames or local I/O errors as HTTP status."""
     text = str(message).lower()
+    if any(cause in text for cause in ("nasa sign-in required", "nasa data access still requires sign-in",
+                                       "nasa denied access to source data")):
+        return True
     return bool(re.search(r"\b(?:http(?: error)?|status(?: code)?)\s*[:=]?\s*(?:404|408|410|429|5\d\d)\b"
                           r"|\b(?:404|408|410|429|5\d\d)\s+(?:client|server) error\b", text)
                 or any(s in text for s in ("bad gateway", "gateway timeout", "read timed out",

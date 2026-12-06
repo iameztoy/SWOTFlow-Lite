@@ -101,6 +101,7 @@ class DownloadConfig:
     acquisition_start_date: str = ""
     acquisition_end_date: str = ""
     recovery_mosaic_config: Optional[dict] = None
+    lite_earthdata: bool = False
 
 
 @dataclass
@@ -373,6 +374,7 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> DownloadConfig:
         ),
         catalog_history_enabled=bool(download_data.get("catalog_history_enabled", False)),
         verified_downloads=bool(download_data.get("verified_downloads", False)),
+        lite_earthdata=data.get("lite", {}).get("schema_version") == 1,
         destination_parent=str(data.get("destination_parent", "")),
         search_request_timeout_seconds=max(
             5,
@@ -478,7 +480,8 @@ def authenticate(
 
 def session_authenticated() -> bool:
     """An optional background transfer must never open an interactive login prompt."""
-    return _AUTHENTICATED
+    from swotflow_lite.earthdata_session import session
+    return _AUTHENTICATED or session.active()
 
 
 def ensure_authenticated(earthaccess_module: Any = None) -> None:
@@ -1611,7 +1614,8 @@ def _run_download(
                 0,
                 f"Step 3/4: authenticating Earthdata before downloading {len(to_download)} new file(s)",
             )
-        ensure_authenticated(earthaccess)
+        if not config.lite_earthdata:
+            ensure_authenticated(earthaccess)
 
     downloaded_files: List[Path] = []
     failures: List[Tuple[DownloadGranule, str]] = []
@@ -1675,6 +1679,10 @@ def _run_download(
                 message = f"Step 4/4: downloading batch of {len(batch)} files"
             progress_callback(completed_attempts, total, message)
         def transfer():
+            if config.lite_earthdata:
+                from swotflow_lite.earthdata_session import download_verified_batch
+                notify = (lambda text: progress_callback(completed_attempts, total, text)) if progress_callback else None
+                return download_verified_batch(config, batch, stop_event, notify)
             return earthaccess.download(
                 [granule.source for granule in batch],
                 local_path=str(config.output_folder),
@@ -1718,6 +1726,8 @@ def _run_download(
         if progress_callback is not None:
             progress_callback(completed_attempts, total, message)
 
+    if config.lite_earthdata and stop_event is not None and stop_event.is_set():
+        stopped = True
     missing_granules = update_statuses_from_local_files(config, preview, statuses)
     if history:
         history.transfer(preview.history_scan_id, preview.granules, statuses, "download_stopped" if stopped else "download_finished")

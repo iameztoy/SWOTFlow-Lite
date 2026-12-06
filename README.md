@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.18.2
+# SWOTFlow Lite v0.19.0
+
+Use **Process → Authenticate NASA** to sign in directly in Lite. It can reconnect during a run with your session credentials. Select **Remember this NASA sign-in on this PC** to let future launches sign in automatically under your Windows account. The same dialog lets you forget the saved sign-in.
 
 Automatic runs reuse the saved Google sign-in. If token refresh or Earth Engine startup loses its connection, Process shows when Lite will try again. It continues when Google is reachable. **Stop after current stage** also ends this wait. If Google explicitly rejects the saved authorization, open **Cloud → Sign in with Google** once.
 
@@ -31,7 +33,7 @@ NASA catalogue snapshots, preferred-version selection, downloaded filenames, sou
 
 1. Use approved **64-bit Python 3.11 or 3.12** (including 3.12.10) with Tkinter, and your separate GDAL/NetCDF environment. The app and GDAL Python versions do not need to match.
 2. Run `Setup_SWOTFlow_Lite.ps1` from PowerShell. Respect your organisation's software/network policies.
-3. Open `Start_SWOTFlow_Lite.cmd`. Keep its console available for NASA sign-in.
+3. Open `Start_SWOTFlow_Lite.cmd`.
 4. Create a **new Lite project outside the application folder**, set UTM tiles, dates, GDAL Python and Cloud destination. Select tiles on the offline map, type their names, or combine continent presets.
 5. Use **Authenticate NASA**, **Catalogue / plan**, then **Start / Resume**. Review the plan before a large run.
 

@@ -1,5 +1,11 @@
 # Release history
 
+## 0.19.0 - 6 December 2026
+
+- **Process → Authenticate NASA** accepts an Earthdata sign-in directly inside Lite, including while a run is open. The default keeps it in memory. An optional checkbox saves it with Windows user encryption for future launches on this PC. Use the same dialog to forget it. Project exports exclude credentials.
+- NASA downloads reconnect automatically after an expired session. Concurrent downloads share the renewed session. Temporary sign-in outages retry with backoff and respect Stop. A rejected password prompts for attention and is not repeatedly submitted.
+- After reconnecting, Lite retries only missing or checksum-failed originals. Verified sources retain their receipts. Incomplete groups remain visible for catch-up and Resume, and cannot authorize mosaic upload or cleanup.
+
 ## 0.18.2 - 6 December 2026
 
 - Automatic runs now wait through longer Google sign-in refresh and Earth Engine startup outages. Lite uses the saved authorization, reports its next connection attempt, honors Google's retry interval and continues once the service responds.

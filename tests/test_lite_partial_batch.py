@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from swotflow.catalog.history import CatalogHistory, product_record
@@ -25,6 +26,8 @@ except ImportError:
 @unittest.skipIf(gdal is None, "Run with configured GDAL Python")
 class PartialBatchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch("swotflow_lite.earthdata_session.session.acquire",
+            side_effect=lambda **_: SimpleNamespace(get=download.import_earthaccess().download)))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
