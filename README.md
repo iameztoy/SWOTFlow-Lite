@@ -1,4 +1,4 @@
-# SWOTFlow Lite v0.19.1
+# SWOTFlow Lite v0.19.2
 
 Use **Process → Authenticate NASA** to sign in directly in Lite. It can reconnect during a run with your session credentials. Select **Remember this NASA sign-in on this PC** to let future launches sign in automatically under your Windows account. The same dialog lets you forget the saved sign-in.
 

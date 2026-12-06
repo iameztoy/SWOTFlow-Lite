@@ -1,6 +1,9 @@
 """Checkpoint and concurrency tests. Remote endpoints run in memory."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import threading
 import unittest
@@ -119,6 +122,24 @@ class SchedulerTests(unittest.TestCase):
 
     def test_grouped_pipeline_overlaps_real_threads_and_resumes_ready_batch(self):
         self.exercise(HEMISPHERE, interrupt=True)
+
+    def test_busy_plan_file_does_not_repeat_preparation_or_upload_after_resume(self):
+        real_replace = os.replace
+        saw_lock = []
+
+        def replace(src, dst):
+            if Path(dst).name == "lite_plan.json" and not saw_lock:
+                batches = json.loads(Path(src).read_text(encoding="utf-8"))["batches"]
+                if any(b["state"] == "locally_ready" for b in batches):
+                    saw_lock.append(True)
+                    error = PermissionError("Checkpoint is open")
+                    error.winerror = 5
+                    raise error
+            return real_replace(src, dst)
+
+        with mock.patch("swotflow.project.checkpoint.os.replace", side_effect=replace):
+            self.exercise(HEMISPHERE, interrupt=True)
+        self.assertTrue(saw_lock)
 
     def test_grouped_cleanup_hands_each_early_batch_to_its_own_foreground_once(self):
         self.exercise(HEMISPHERE, early=True)

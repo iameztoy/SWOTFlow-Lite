@@ -12,7 +12,6 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from copy import deepcopy
@@ -25,6 +24,7 @@ import yaml
 
 from swotflow.core.gdal import build_gdal_runtime_env
 from swotflow.core.power import keep_system_awake, windows_automation_reboot_warnings
+from swotflow.project.checkpoint import checkpoint_text
 from swotflow.project.database import read_project_rows
 from swotflow.project.lock import automation_lock
 from swotflow.project.insights import (
@@ -1311,24 +1311,13 @@ def write_run_state(state: AutomationRunState) -> None:
         "stop_reason": state.stop_reason,
         "deferred_uploads": state.deferred_uploads,
     }
-    # All scheduling modes need a durable checkpoint across power loss.
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state.run_dir,
-                                         prefix="automation_run_", suffix=".tmp", delete=False) as handle:
-            temporary = Path(handle.name)
-            json.dump(serializable, handle, indent=2, default=str)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, state.json_path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-    with state.csv_path.open("w", encoding="utf-8", newline="") as handle:
+    with checkpoint_text(state.json_path) as handle:
+        json.dump(serializable, handle, indent=2, default=str)
+    # The CSV is a view of the same durable JSON snapshot.
+    with checkpoint_text(state.csv_path, newline="", durable=False) as handle:
         writer = csv.DictWriter(handle, fieldnames=AUTOMATION_RUN_COLUMNS)
         writer.writeheader()
-        for result in state.stage_results:
-            row = asdict(result)
+        for row in serializable["stage_results"]:
             writer.writerow({column: row.get(column, "") for column in AUTOMATION_RUN_COLUMNS})
 
 

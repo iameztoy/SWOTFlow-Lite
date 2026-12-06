@@ -1,5 +1,10 @@
 # Release history
 
+## 0.19.2 - 6 December 2026
+
+- Lite retries a plan or stage checkpoint save when a Windows reader briefly blocks replacement. The previous checkpoint stays readable throughout the retry. Once the file is available, processing continues with the same NASA selections and upload receipts.
+- Stage-history CSVs are published from the same snapshot as the Resume JSON. Persistent access and disk errors remain visible for recovery.
+
 ## 0.19.1 - 6 December 2026
 
 - On Windows, extraction, mosaicking and other background stage workers run without opening terminal windows. Progress and errors continue to appear in Lite and its stage logs. Background GDAL and update checks use the same window setting.

@@ -7,11 +7,11 @@ import json
 import math
 import os
 from pathlib import Path
-import tempfile
 from typing import Any
 
 import yaml
 from swotflow.paths import APP_ROOT
+from swotflow.project.checkpoint import checkpoint_text
 from swotflow.project.model import create_project, load_project, save_project, SWOTFlowProject
 from swotflow.processing.download import normalize_utm_tiles, validate_date_text
 from swotflow.earthengine.cloud.config import CloudConfig
@@ -45,17 +45,8 @@ def lite_lock(root: Path):
 def write_json(path: Path, payload: Any) -> None:
     """Atomically replace a checkpoint; partial writes cannot hide prior progress."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    name = None
-    try:
-        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
-            name = Path(stream.name)
-            json.dump(payload, stream, indent=2, sort_keys=True)
-            stream.flush()
-            os.fsync(stream.fileno())
-        name.replace(path)
-    finally:
-        if name is not None:
-            name.unlink(missing_ok=True)
+    with checkpoint_text(path) as stream:
+        json.dump(payload, stream, indent=2, sort_keys=True)
 
 
 def defaults_path() -> Path:
