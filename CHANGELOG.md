@@ -1,5 +1,9 @@
 # Release history
 
+## 0.19.1 - 6 December 2026
+
+- On Windows, extraction, mosaicking and other background stage workers run without opening terminal windows. Progress and errors continue to appear in Lite and its stage logs. Background GDAL and update checks use the same window setting.
+
 ## 0.19.0 - 6 December 2026
 
 - **Process → Authenticate NASA** accepts an Earthdata sign-in directly inside Lite, including while a run is open. The default keeps it in memory. An optional checkbox saves it with Windows user encryption for future launches on this PC. Use the same dialog to forget it. Project exports exclude credentials.

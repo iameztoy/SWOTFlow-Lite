@@ -124,6 +124,8 @@ def check_gdal_runtime(
             [str(python), "-c", gdal_check_code(required_drivers)],
             cwd=str(APP_ROOT),
             env=build_gdal_runtime_env(python),
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             text=True,
             capture_output=True,
             check=False,

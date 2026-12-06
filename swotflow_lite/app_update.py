@@ -163,7 +163,8 @@ for line in pathlib.Path('requirements.txt').read_text(encoding='utf-8').splitli
 def run_command(args, app: Path, timeout: int) -> int:
     # Keep index/proxy credentials out of application logs and update error dialogs.
     return subprocess.run(list(map(str, args)), cwd=app, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
 
 
 def check_runtime(app: Path, base_python: Path, release: Release, progress) -> None:
