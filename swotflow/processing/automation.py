@@ -1024,12 +1024,13 @@ def run_subprocess_stage(
     if env:
         merged_env.update(dict(env))
     output_tail: list[str] = []
-    with log_path.open("w", encoding="utf-8", newline="") as log_handle:
+    from swotflow.earthengine.cloud.reconnect import child_reconnect_environment
+    with child_reconnect_environment(stage) as retry_environment, log_path.open("w", encoding="utf-8", newline="") as log_handle:
         try:
             process = subprocess.Popen(
                 list(command),
                 cwd=str(PROJECT_ROOT),
-                env=merged_env,
+                env=merged_env | retry_environment,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

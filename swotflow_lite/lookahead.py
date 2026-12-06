@@ -1,5 +1,6 @@
 """One local producer and one Cloud publisher, sharing the existing project receipts."""
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 
 from swotflow.project.lock import automation_session, upload_lock
@@ -103,6 +104,9 @@ def run_pipeline(project, plan, stop, progress, meter):
     streaming_job = None
     outcome = "running"
     early = None
+    # A ready notification can arrive from a processing thread. The publisher
+    # always needs the controller's stop-aware Google connection policy.
+    publisher_context = copy_context()
 
     def record(batch, state, detail):
         if state in {"locally_ready", "cloud_uploading"}:
@@ -177,7 +181,8 @@ def run_pipeline(project, plan, stop, progress, meter):
             batch["local_finish_pending"] = True
             record(batch, "running", "Mosaicking and uploading complete NASA source groups as they become ready.")
             previous = active[1] if active else None
-            streaming_job = (batch, pool.submit(publish, project, batch, stream, progress, preceding=previous))
+            streaming_job = (batch, pool.submit(publisher_context.copy().run, publish, project, batch, stream, progress,
+                                                preceding=previous))
         stream.notify(filename)
 
     with (automation_session(project.root), ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cloud") as pool,
@@ -283,7 +288,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                                 if not overlap.wait_for_room(project, plan, stop, progress, current=batch["id"], **watch):
                                     outcome = pipeline["state"]
                                     break
-                                active = (batch, pool.submit(publish, project, batch, independent, progress))
+                                active = (batch, pool.submit(publisher_context.copy().run, publish, project, batch, independent, progress))
                             batch.pop("local_finish_pending", None)
                             record(batch, *deferred)
                             continue
@@ -340,7 +345,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                 if stop.is_set():
                     break
                 record(batch, "cloud_uploading", "Sending verified local mosaics under the Cloud staging cap.")
-                active = (batch, pool.submit(publish, project, batch, files, progress))
+                active = (batch, pool.submit(publisher_context.copy().run, publish, project, batch, files, progress))
         finally:
             cleanup.join()
             if early is not None:

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import time
 
 from swotflow.earthengine.cloud.recovery import release_staging
+from swotflow.earthengine.cloud.transport import GoogleReconnectStopped
 from swotflow.project.lock import automation_lock, upload_lock
 
 
@@ -16,6 +17,14 @@ def on_run_exit(project, automatic, plan, stop, progress):
                   or any(b["state"] in {"attention", "paused", "storage_pause", "download_pending", "source_read_pending",
                                         "mosaic_pending", "upload_retry_pending"}
                          for b in plan["batches"]))
+    except GoogleReconnectStopped:
+        if not stop.is_set():
+            raise
+        from swotflow_lite.project import write_json
+        detail = "Stopped while waiting for Google. Resume continues from the saved project."
+        plan.setdefault("pipeline", {}).update(state="paused", detail=detail)
+        write_json(project.root / "00_logs/lite_plan.json", plan)
+        progress(detail)
     finally:
         if (automatic and (failed or stop.is_set()) and project.config["lite"].get("recover_staging", True)
                 and project.config.get("cloud_upload", {}).get("delete_after_verification", True)):

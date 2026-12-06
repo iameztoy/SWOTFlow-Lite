@@ -6,10 +6,16 @@ import re
 import time
 from urllib.parse import parse_qs, quote, urlparse
 import requests
+from urllib3.exceptions import InvalidHeader
+from urllib3.util.retry import Retry
 
 from swotflow.earthengine.cloud.auth import browser_credentials
+from swotflow.earthengine.cloud.reconnect import Reconnect, current_reconnect
 
 EE_REQUEST_TIMEOUT = (10, 30)  # Connect (including TLS) and read inactivity, in seconds.
+RECONNECT_FIRST_SECONDS = 15
+RECONNECT_MAX_SECONDS = 120
+TEMPORARY_GOOGLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 
 class CloudHTTPError(RuntimeError):
@@ -29,16 +35,64 @@ class TransferInterrupted(RuntimeError):
     """A resumable network failure. Messages must never contain a session URL."""
 
 
+class GoogleReconnectStopped(TransferInterrupted):
+    """The operator stopped an automatic connection wait."""
+
+
 class EarthEngineSession(requests.Session):
     """Bound discovery, OAuth refresh and EE reads, using the usual Requests proxy/TLS settings."""
 
-    def __init__(self, token_uri):
+    def __init__(self, token_uri, reconnect: Reconnect | None = None):
         super().__init__()
         self.token_uri = token_uri
+        self.reconnect = reconnect
 
     def request(self, method, url, **kwargs):
-        safe_to_retry = method.upper() in {"GET", "HEAD"} or (method.upper() == "POST" and url == self.token_uri)
-        attempts = 3 if safe_to_retry else 1
+        refresh = method.upper() == "POST" and url == self.token_uri
+        read = method.upper() in {"GET", "HEAD"}
+        path = urlparse(url).path.rstrip("/")
+        bootstrap = refresh or (read and path.endswith(("/$discovery/rest", "/algorithms")))
+        reconnect = self.reconnect if bootstrap else None
+        delay = RECONNECT_FIRST_SECONDS
+        waited = False
+        while True:
+            retry_after = 0
+            try:
+                response = self._short_request(method, url, 3 if read or refresh else 1, **kwargs)
+            except GoogleReconnectStopped:
+                raise
+            except TransferInterrupted:
+                if reconnect is None:
+                    raise
+            else:
+                if refresh and response.status_code in {400, 401}:
+                    try:
+                        reason = response.json()
+                    except ValueError:
+                        reason = None
+                    if isinstance(reason, dict) and reason.get("error") == "invalid_grant":
+                        response.close()
+                        raise CloudServiceError("Google rejected the saved sign-in. Open Cloud and choose Sign in with Google.",
+                                                status=response.status_code)
+                if reconnect is None or response.status_code not in TEMPORARY_GOOGLE_STATUS:
+                    if waited and response.ok:
+                        reconnect.report("Google connection restored. Continuing the saved run.")
+                    return response
+                try:
+                    retry_after = Retry().get_retry_after(response) or 0
+                except InvalidHeader:
+                    pass
+                response.close()
+            seconds = max(delay, retry_after)
+            if reconnect.wait(0):
+                raise GoogleReconnectStopped("Google reconnect stopped. The saved queue can resume.")
+            reconnect.report(f"Waiting for Google. Automatically retrying the saved sign-in or Earth Engine connection in {seconds:g} seconds.")
+            if reconnect.wait(seconds):
+                raise GoogleReconnectStopped("Google reconnect stopped. The saved queue can resume.")
+            waited = True
+            delay = min(delay * 2, RECONNECT_MAX_SECONDS)
+
+    def _short_request(self, method, url, attempts, **kwargs):
         # The Earth Engine SDK's default deadline is zero, including during Initialize.
         kwargs["timeout"] = EE_REQUEST_TIMEOUT
         for attempt in range(1, attempts + 1):
@@ -46,16 +100,25 @@ class EarthEngineSession(requests.Session):
                 return super().request(method, url, **kwargs)
             except requests.exceptions.SSLError as exc:
                 # Certificate/configuration errors need attention; never bypass verification.
-                if "certificate" in str(exc).lower():
+                error = str(exc).lower()
+                if "certificate" in error or "hostname mismatch" in error:
                     raise CloudServiceError("Earth Engine certificate verification failed. Check the connection and trusted certificates.") from None
+                if any(reason in error for reason in ("wrong_version_number", "unsupported_protocol", "alert_protocol_version", "no_ciphers_available")):
+                    raise CloudServiceError("Google TLS configuration was rejected. Check the network and proxy configuration.") from None
                 if attempt == attempts:
                     raise TransferInterrupted("Earth Engine TLS connection interrupted. The saved queue can resume.") from None
-            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+                if isinstance(exc, requests.exceptions.ProxyError) and re.search(r"\b(?:403|407)\b", str(exc)):
+                    raise CloudServiceError("The proxy denied the Google connection. Check your proxy access.") from None
                 if attempt == attempts:
                     raise TransferInterrupted(f"Earth Engine connection interrupted after {attempts} attempt(s). The saved queue can resume.") from None
             logging.getLogger(__name__).warning("Retrying Earth Engine after a connection interruption (attempt %s of %s).",
                                                 attempt + 1, attempts)
-            time.sleep(2 ** (attempt - 1))
+            delay = 2 ** (attempt - 1)
+            if self.reconnect is None:
+                time.sleep(delay)
+            elif self.reconnect.wait(delay):
+                raise GoogleReconnectStopped("Google reconnect stopped. The saved queue can resume.")
 
 
 def transient_transfer_error(error):
@@ -81,9 +144,18 @@ def file_checksums(path):
     return sha.hexdigest(), base64.b64encode(md5.digest()).decode()
 
 
+def storage_session(credentials, reconnect):
+    from google.auth.transport.requests import AuthorizedSession, Request
+    if reconnect is None:
+        return AuthorizedSession(credentials)
+    auth_request = Request(EarthEngineSession(credentials.token_uri, reconnect))
+    return AuthorizedSession(credentials, auth_request=auth_request)
+
+
 class GoogleTransport:
+    reconnect = None
+
     def __init__(self, config, credentials=None, http=None, ee_module=None):
-        from google.auth.transport.requests import AuthorizedSession
         import ee
         from ee._cloud_api_utils import _Http
         self.config = config
@@ -92,13 +164,14 @@ class GoogleTransport:
         self.ee = ee_module or ee
         # Reuse the pinned EE SDK's Requests-to-httplib2 adapter. The SDK wraps
         # this same transport for its own OAuth refresh before fetching discovery.
-        session = EarthEngineSession(credentials.token_uri)
+        self.reconnect = current_reconnect()
+        session = EarthEngineSession(credentials.token_uri, self.reconnect)
         try:
             self.ee.Initialize(credentials=credentials, project=config.project, http_transport=_Http(session))
         except Exception:
             session.close()
             raise
-        self.http = http or AuthorizedSession(credentials)
+        self.http = http or storage_session(credentials, self.reconnect)
 
     def request(self, method, url, *, action, **kwargs):
         try:
@@ -135,12 +208,11 @@ class GoogleTransport:
 
     def upload_isolated(self, row, path, secrets, progress):
         """Transfer in a worker-owned HTTP/auth session; never write project state."""
-        from google.auth.transport.requests import AuthorizedSession
         # Pin the controller's authorized user; keep token refresh isolated per worker.
         credentials = self.http.credentials.with_quota_project(self.config.project)
         worker = GoogleTransport.__new__(GoogleTransport)
         worker.config = self.config
-        with AuthorizedSession(credentials) as session:
+        with storage_session(credentials, self.reconnect) as session:
             worker.http = session
             return worker.upload(row, path, secrets, progress)
 

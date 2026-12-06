@@ -267,7 +267,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     from swotflow_lite.staging_recovery import on_run_exit
     from swotflow_lite.handoff import cloud_operation, finish_for_export, finishing_batch
     operation = cloud_operation(project, progress) if automatic else lite_lock(project.root)
-    with operation, on_run_exit(project, automatic, plan, stop, progress):
+    from swotflow.earthengine.cloud.reconnect import automatic_reconnect
+    with automatic_reconnect(stop if automatic else None, progress), operation, on_run_exit(project, automatic, plan, stop, progress):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
             return run_pipeline(project, plan, stop, progress, meter)
@@ -415,4 +416,4 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
         if overlapping and stop.is_set():
             plan.setdefault("pipeline", {}).update(state="paused", detail="Stopped after current stage; saved EE tasks may continue remotely.")
             write_json(path, plan)
-        return plan
+    return plan

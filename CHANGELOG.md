@@ -1,5 +1,11 @@
 # Release history
 
+## 0.18.2 - 6 December 2026
+
+- Automatic runs now wait through longer Google sign-in refresh and Earth Engine startup outages. Lite uses the saved authorization, reports its next connection attempt, honors Google's retry interval and continues once the service responds.
+- This recovery works in sequential upload and sync stages, the batch-ahead publisher and parallel Cloud Storage transfers. **Stop after current stage** ends a reconnect wait. A revoked Google authorization prompts for sign-in. Certificate or proxy denials are reported for review.
+- Only the token exchange and read-only startup requests receive these additional attempts. Ingestion submissions and bucket deletion keep their existing journal and verification rules.
+
 ## 0.18.1 - 6 December 2026
 
 - Earth Engine discovery, automatic Google token refresh and inventory reads now have connection and read timeouts. Lite retries interrupted reads and token exchanges up to three times. Image imports keep their existing journaled request IDs. Only a confirmed HTTP 404 can mark an asset absent.

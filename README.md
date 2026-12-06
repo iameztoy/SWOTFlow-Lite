@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.18.1
+# SWOTFlow Lite v0.18.2
+
+Automatic runs reuse the saved Google sign-in. If token refresh or Earth Engine startup loses its connection, Process shows when Lite will try again. It continues when Google is reachable. **Stop after current stage** also ends this wait. If Google explicitly rejects the saved authorization, open **Cloud → Sign in with Google** once.
 
 To move an existing run, use **Project → Export for another computer**. On the receiving computer choose **Project → Import project checkpoint** and select an empty data folder. The ZIP carries the saved plan, NASA selections, Statistics, upload history and retained data. [Moving a Lite project](docs/project-transfer.md)
 

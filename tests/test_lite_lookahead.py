@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from swotflow.project.lock import automation_lock, automation_session
+from swotflow.earthengine.cloud.reconnect import current_reconnect
 from swotflow_lite import lookahead, overlap, runner
 from swotflow_lite.grouping import EXACT, HEMISPHERE
 from swotflow_lite.project import LITE_DEFAULTS
@@ -66,6 +67,7 @@ class SchedulerTests(unittest.TestCase):
             return state
 
         def send(project, batch, files, progress):
+            self.assertEqual(current_reconnect().wait, stop.wait)
             key = batch["id"]
             if key == first:
                 cloud_started.set()
