@@ -1845,7 +1845,7 @@ def plan_batch_intermediates(config: Mapping[str, Any], stage: str,
     from swotflow.verification.pipeline import cleanup_guards
     by_tile: dict[str, list[CleanupCandidate]] = {}
     if candidates:
-        for item in cleanup_guards(dict(config), list(candidates.values())):
+        for item in cleanup_guards(dict(config), list(candidates.values()), immediate_raw=raw):
             parent = geotiff_scope_path(item.path)
             tile = owners[parent.with_suffix(".nc").name]
             by_tile.setdefault(tile, []).append(item)

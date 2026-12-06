@@ -229,6 +229,7 @@ class AutomationRunState:
     # Only the current controller can consume these. Crash recovery always uses
     # the persisted NASA, extraction, mosaic and EE evidence instead.
     prepared_stages: dict[tuple[Path, str], AutomationStageResult] = field(default_factory=dict, repr=False)
+    intermediate_cleanup_deferred: bool = field(default=False, repr=False)
 
     @property
     def csv_path(self) -> Path:
@@ -1165,7 +1166,8 @@ def execute_download_result(
                 if progress_callback is not None:
                     progress_callback(tile, "download", "running", f"[{current}/{total}] {progress_message}" if total > 0 else progress_message)
 
-            if state.config.base_config.get("automation", {}).get("lite_stream_groups"):
+            if (state.config.base_config.get("automation", {}).get("lite_stream_groups")
+                    or getattr(early_download, "cleanup_done", None) is not None):
                 from swotflow_lite.group_pipeline import download_and_prepare
                 result = download_and_prepare(state, tile, tile_config_path, download_config,
                                               report_progress, progress_callback, stop_event, run_download,

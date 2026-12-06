@@ -6,7 +6,7 @@ correctness; only an explicit native-pixel receipt can certify an EE comparison.
 from __future__ import annotations
 
 from swotflow.paths import APP_ROOT
-from swotflow.verification.file_cache import CleanupHashCache
+from swotflow.verification.file_cache import CleanupHashCache, content_signature
 from swotflow.verification.writer import verification_writer
 
 import hashlib
@@ -64,17 +64,31 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def file_hash(path: Path, algorithm: str = "sha256") -> str:
-    """Hash bytes once and reject a file changing during the read."""
+def file_hashes(path: Path, *algorithms: str) -> dict[str, str]:
+    """Compute each requested digest over the same byte stream."""
     before = path.stat()
-    h = hashlib.new(algorithm)
+    hashes = {name: hashlib.new(name) for name in dict.fromkeys(algorithms)}
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-            h.update(block)
+            for h in hashes.values():
+                h.update(block)
     after = path.stat()
     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
         raise ValueError(f"File changed during verification: {path.name}")
-    return h.hexdigest()
+    return {name: h.hexdigest() for name, h in hashes.items()}
+
+
+def file_hash(path: Path, algorithm: str = "sha256") -> str:
+    return file_hashes(path, algorithm)[algorithm]
+
+
+def original_hashes(path: Path, provider_algorithm: str) -> dict[str, str]:
+    # Windows mtime alone can be restored. Keep the same change-time check as cleanup.
+    before = content_signature(path)
+    values = file_hashes(path, provider_algorithm, "sha256")
+    if before != content_signature(path):
+        raise ValueError(f"File changed during verification: {path.name}")
+    return values
 
 
 def product_name(value: str | Path) -> str:
@@ -190,6 +204,7 @@ class VerificationStore:
         """Bind output bytes to exact input bytes, source versions and runtime."""
         sources: dict[str, dict] = {}
         input_hashes = {}
+        raw_sha256 = {}
         input_auxiliaries = {}
         for source in inputs:
             if stage == "extract":
@@ -197,8 +212,10 @@ class VerificationStore:
                 if not proof or not proof["valid"] or not source.is_file():
                     raise ValueError(f"No verified NASA bytes for {source.name}")
                 state = proof["state"]
-                if source.stat().st_size != state[5] or file_hash(source, state[6]) != state[7]:
+                values = original_hashes(source, state[6])
+                if source.stat().st_size != state[5] or values[state[6]] != state[7]:
                     raise ValueError(f"Source differs from verified NASA bytes: {source.name}")
+                raw_sha256[product_name(source)] = values["sha256"]
                 sources[product_name(source)] = {"algorithm": state[6], "hash": state[7], "size": state[5]}
                 input_hashes[str(source.resolve())] = state[7]
             else:
@@ -215,6 +232,9 @@ class VerificationStore:
                  "inputs": input_hashes, "sources": sources, "settings": settings_key(stage, config),
                  "auxiliary_hashes": auxiliary_hashes(path), "input_auxiliaries": input_auxiliaries,
                  "run_id": run_id, "grid": grid, "utc": utc_now(), "verification": "structural_and_file_identity"}
+        if raw_sha256:
+            # Local deletion evidence. Keep the NASA source list and EE revision stable.
+            proof["raw_sha256"] = raw_sha256
         if stage == "mosaic":
             if valid_source_count is not None:
                 if not 0 <= valid_source_count <= len(sources) or len(inputs) != len(sources):
@@ -742,7 +762,7 @@ def project_report(root: Path, store: VerificationStore, scan_id: str, inventory
     return report
 
 
-def cleanup_guards(config: dict, candidates: list[Any]) -> list[Any]:
+def cleanup_guards(config: dict, candidates: list[Any], *, immediate_raw: bool = False) -> list[Any]:
     """Filter legacy proposals through current downstream proofs in verified mode."""
     from dataclasses import replace
     store = VerificationStore(Path(config["download"]["manifest_csv"]).parent)
@@ -759,10 +779,11 @@ def cleanup_guards(config: dict, candidates: list[Any]) -> list[Any]:
                        if any(item.stage == "mosaic" for item in candidates) else ({}, {}))
     from swotflow.core.sidecars import geotiff_sidecars
     parents: dict[Path, set[Path]] = defaultdict(set)
-    for name in set(artifacts) | set(downstream):
-        parent = Path(name)
-        for sidecar in geotiff_sidecars(parent):
-            parents[sidecar].add(parent)
+    if any(item.path.suffix.lower() not in {".nc", ".tif", ".tiff"} for item in candidates):
+        for name in set(artifacts) | set(downstream):
+            parent = Path(name)
+            for sidecar in geotiff_sidecars(parent):
+                parents[sidecar].add(parent)
     hash_cache = CleanupHashCache()
     approved = []
     for item in candidates:
@@ -787,15 +808,31 @@ def cleanup_guards(config: dict, candidates: list[Any]) -> list[Any]:
             stage = "extract" if item.stage == "raw" else "mosaic"
             proof = next((p for p in downstream.get(str(path), []) if p["stage"] == stage and artifact_current(p, hash_cache=hash_cache)), None)
         if proof and (path.is_file() or sidecar):
+            target_hash = None
             if item.stage == "raw":
-                source = proof["sources"].get(product_name(path), {})
-                if not source or hash_cache.hash(path, source["algorithm"]) != source["hash"]:
+                name = product_name(path)
+                source = proof["sources"].get(name, {})
+                if not source:
                     continue
+                recorded = proof.get("raw_sha256", {}).get(name)
+                if (immediate_raw and not sidecar and isinstance(recorded, str) and len(recorded) == 64
+                        and proof["inputs"].get(str(path)) == source["hash"]
+                        and path.stat().st_size == source.get("size")):
+                    # Bytes are freshly re-read by check_cleanup_guard immediately before unlink.
+                    target_hash = recorded
+                else:
+                    values = original_hashes(path, source["algorithm"])
+                    if values[source["algorithm"]] != source["hash"]:
+                        continue
+                    if not sidecar:
+                        target_hash = values["sha256"]
             elif path.is_file() and item.stage == "extracted" and (hash_cache.hash(path) != proof["inputs"].get(str(path))
                     or auxiliary_hashes(path, hash_cache=hash_cache) != proof.get("input_auxiliaries", {}).get(str(path), {})):
                 continue
+            if target_hash is None:
+                target_hash = proof["sha256"] if item.stage == "mosaic" and not sidecar else hash_cache.hash(target)
             guard = {"logs": str(store.logs), "collection": config.get("destination_parent", ""),
-                     "target": str(target), "target_sha256": proof["sha256"] if item.stage == "mosaic" and not sidecar else hash_cache.hash(target), "stage": item.stage,
+                     "target": str(target), "target_sha256": target_hash, "stage": item.stage,
                      "downstream": proof, "target_auxiliary_hashes": auxiliary_hashes(target, hash_cache=hash_cache),
                      "mosaic_policy": policy, "upload_report": report_path}
             if sidecar:

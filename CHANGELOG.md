@@ -1,5 +1,12 @@
 # Release history
 
+## 0.18.0 - 6 December 2026
+
+- Process offers an optional **Also prepare and upload complete groups during cleanup** setting for automatic zone/hemisphere runs. Once all mosaics in the previous batch have verified source membership, one worker can clean its originals and extractions while the next batch prepares complete passes for the existing Cloud uploader. Existing projects keep their previous setting.
+- Early NASA transfers prioritize whole passes that fit the limit of eight originals and 256 MiB. During overlapping cleanup, one download writer and one local processing worker share the disk. The configured disk reserve, retained mosaic limit and Cloud staging cap still apply.
+- Extraction records SHA-256 alongside NASA’s checksum in the same read. Automatic zone cleanup can use that receipt and read the original once immediately before deletion. Older receipts remain usable. A changed file or downstream receipt prevents deletion.
+- Statistics shows batches awaiting local cleanup separately from verified EE coverage. Resume retries outstanding cleanup from the saved batch. Project export and catalogue updates preserve its ownership.
+
 ## 0.17.0 - 5 December 2026
 
 - The Project tab can finish the current batch and enabled cleanup for a smaller ZIP, or stop after the current stage and include retained inputs. It previews the archive size and pauses the sending copy after a successful export.

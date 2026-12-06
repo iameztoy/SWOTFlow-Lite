@@ -149,7 +149,7 @@ def cleanup_verified_mosaics(project, *, keep_batch=None, plan=None):
     protected = [keep_batch] if keep_batch else []
     if plan is None and plan_path.is_file():
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    protected.extend(b for b in (plan or {}).get("batches", []) if b.get("local_finish_pending"))
+    protected.extend(b for b in (plan or {}).get("batches", []) if b.get("local_finish_pending") or b.get("cleanup_pending"))
     windows = [(b["tile"], b["start"].replace("-", ""), b["end"].replace("-", "")) for b in protected]
     def retain(path):
         from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata
@@ -271,6 +271,10 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
             return run_pipeline(project, plan, stop, progress, meter)
+        if any(b.get("cleanup_pending") for b in plan["batches"]):
+            from swotflow_lite.deferred_cleanup import BatchCleanup
+            with automation_lock(project.root):
+                BatchCleanup(project, plan, stop, progress, None).recover()
         if automatic:
             sync_and_cleanup(project, progress)
         for batch_number, batch, retry in batch_attempts(plan["batches"]):
@@ -401,7 +405,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                     sync_and_cleanup(project, progress)
                     overlap.refresh(project, plan, **watch)
-                    complete = bool(plan["batches"]) and all(b["state"] == "ee_verified" for b in plan["batches"])
+                    complete = bool(plan["batches"]) and all(b["state"] == "ee_verified" and
+                               not b.get("cleanup_pending") for b in plan["batches"])
                     plan["pipeline"].update(state="complete" if complete else "attention",
                         detail="All planned sources verified in EE." if complete else "Some batches require review; no pending or failed files were discarded.")
                     write_json(path, plan)

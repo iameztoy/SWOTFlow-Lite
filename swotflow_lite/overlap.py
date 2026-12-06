@@ -78,6 +78,8 @@ def checked_pipeline_state(saved: str, batches: list[dict]) -> str:
     """A previously finished pipeline needs current coverage for every batch."""
     if saved not in {"complete", "verification_pending"}:
         return saved
+    if any(b.get("cleanup_pending") for b in batches):
+        return "attention"
     states = {b["state"] for b in batches}
     if states == {"ee_verified"}:
         return "complete"

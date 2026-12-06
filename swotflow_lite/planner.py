@@ -215,7 +215,8 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
                 if grouping_mode == HEMISPHERE:
                     batch.update(tiles=list(tiles), grouping_mode=grouping_mode)
                 if batch["id"] in prior:
-                    for k in ("state", "detail", "run_mode", "run_dir", "unverified_sources", "local_holds", "local_finish_pending"):
+                    for k in ("state", "detail", "run_mode", "run_dir", "unverified_sources", "local_holds",
+                              "local_finish_pending", "cleanup_pending", "cleanup_detail"):
                         if k in prior[batch["id"]]:
                             batch[k] = prior[batch["id"]][k]
                 batches.append(batch)

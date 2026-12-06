@@ -1,10 +1,14 @@
-# Batch overlap and worker tuning — v0.16.0
+# Batch overlap and worker tuning — v0.18.0
 
 ## Download during zone cleanup
 
 In **Process**, select automatic upload, **Prepare one batch ahead on disk during Cloud uploads**, verified group processing and intermediate cleanup. For zone/hemisphere grouping, **Download next zone batch during verified cleanup (one writer)** optionally starts the next untouched window's ordinary NASA download while the previous window removes verified intermediate files. It starts disabled. Half-month, calendar-month and longer windows use the same rule.
 
-Early transfer uses one writer, at most eight originals and at most 256 MiB until the normal scheduler admits the next batch. Each early file must fit above the configured free-space reserve. After admission the same download uses your normal network batch size and concurrency. The option does not stage a mosaic in Cloud early. Stop and Resume preserve verified originals and the catalogue history. A batch that is already underway follows its ordinary checkpoint.
+Early transfer prioritizes complete date/pass groups that fit within eight originals and 256 MiB. Other groups keep their place in the saved catalogue. Each early download must fit above the configured free-space reserve. Raising the reserve leaves less room for preparation.
+
+Select **Also prepare and upload complete groups during cleanup** to let the next batch use GDAL and the existing uploader while the previous batch removes its raw and extracted files. This starts disabled. Lite checks that the two source lists are disjoint, the previous batch has verified its mosaics, and the next batch has sufficient estimated working space. It uses one early download writer and one local processing worker while cleanup is active. The usual worker settings resume after cleanup. If a batch cannot overlap safely it follows the normal sequence.
+
+Each mosaic still needs the entire planned source group. The uploader applies the project's Cloud staging and ingestion limits. Statistics records pending local cleanup separately from confirmed EE source coverage. After interruption, Start / Resume uses the existing stage receipts to finish pending cleanup. A cleanup warning retains the affected files for inspection and retry.
 
 Disk contention depends on file size and other activity. Compare total elapsed time across similar windows on your own drive. The Statistics setting reports whether the option is available and selected. The download stage history includes the head start in seconds and the count and bytes of new files already verified when ordinary processing took over. This interval can overlap the preceding cleanup. Actual downloaded files and verified EE coverage still come from the normal receipts.
 

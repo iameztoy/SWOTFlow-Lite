@@ -67,6 +67,40 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
     return local
 
 
+def clean_members(state, config, batch, stage, report, *, completed=(), check_retained=False):
+    from swotflow.core.sidecars import geotiff_sidecars
+    owners = {name: source_tile(name) for name in batch["expected"]}
+    def retained_source(tile):
+        raw = stage == "raw_cleanup"
+        directory = Path(config["download" if raw else "extract"]["output_folder"])
+        for name, owner in owners.items():
+            if owner == tile:
+                original = directory / name
+                raster = original.with_suffix(".tif")
+                targets = [original] if raw else [raster, *geotiff_sidecars(raster)]
+                if any(target.exists() for target in targets):
+                    return name
+        return None
+
+    tiles = [tile for tile in batch_tiles(batch) if (tile, stage) not in completed
+             or (check_retained and retained_source(tile))]
+    if not tiles:
+        return True
+    planned = plan_batch_intermediates(config, stage.removesuffix("_cleanup"), owners)
+    successful = True
+    for tile in tiles:
+        result = engine.execute_cleanup_result(state, config, tile, stage, planned=planned.get(tile, []))
+        if check_retained and result.status == "success":
+            name = retained_source(tile)
+            if name:
+                result.status = "warning"
+                result.message += f" A protected file remains for {name}. Resume will recheck."
+        engine.append_stage_result(state, result)
+        report(tile, stage, result.status, result.message)
+        successful &= result.status == "success"
+    return successful
+
+
 def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
                     stop: threading.Event, progress: Callable[[str],None], *, stage_progress=None,
                     early_download=None, on_cleanup=None) -> engine.AutomationRunState:
@@ -78,7 +112,6 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
         min_free_space_gb=project.config['lite']['min_free_gib'],run_id=batch['id']+'_'+('automatic' if automatic else 'prepare'),run_dir=folder)
     path = folder/'group_config.yaml'
     hash_cache=CleanupHashCache()
-    owners = {name: source_tile(name) for name in batch['expected']}
     def verify():
         verify_group_outputs(config,batch,project.root,hash_cache=hash_cache)
     with engine.automation_lock(project.root), engine.keep_system_awake(enabled=True,keep_display_awake=False):
@@ -118,19 +151,24 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
                     if not enabled:
                         engine.append_stage_result(state,engine.stage_skipped_result(state,batch['tile'],stage,'Cleanup disabled.'))
                         continue
+                    if state.intermediate_cleanup_deferred:
+                        continue
                     # Recheck every grouped output before deleting any extracted source.
                     if stage=='extracted_cleanup':verify()
                     if on_cleanup is not None and (stage == 'extracted_cleanup' or
                             (stage == 'raw_cleanup' and (path, 'mosaic') in state.prepared_stages)):
-                        on_cleanup()
+                        defer = on_cleanup()
                         on_cleanup = None
-                    members=['ALL'] if stage=='mosaic_cleanup' else batch_tiles(batch)
-                    planned = (plan_batch_intermediates(config, stage.removesuffix('_cleanup'), owners)
-                               if stage != 'mosaic_cleanup' else None)
-                    for tile in members:
-                        options = {'planned': planned.get(tile, [])} if planned is not None else {}
-                        result=engine.execute_cleanup_result(state,config,tile,stage,**options)
-                        engine.append_stage_result(state,result);callback(tile,stage,result.status,result.message)
+                        if defer is True and not automatic and stage == 'raw_cleanup':
+                            # The stream already verified every mosaic. The controller will
+                            # journal cleanup ownership before handing off any deletion.
+                            state.intermediate_cleanup_deferred = True
+                            continue
+                    if stage == 'mosaic_cleanup':
+                        result=engine.execute_cleanup_result(state,config,'ALL',stage)
+                        engine.append_stage_result(state,result);callback('ALL',stage,result.status,result.message)
+                    else:
+                        clean_members(state, config, batch, stage, callback)
                     continue
                 if stage=='download':
                     result=engine.execute_download_result(state,batch['tile'],path,progress_callback=callback,stop_event=stop,
@@ -155,5 +193,6 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
             engine.append_stage_result(state,engine.AutomationStageResult(state.run_id,batch['tile'],'group_accounting','failed',
                 engine.now_text(),engine.now_text(),return_code=1,message=str(exc)))
         finally:
-            state.finished_at=engine.now_text();engine.write_run_state(state)
+            state.finished_at='' if state.intermediate_cleanup_deferred else engine.now_text()
+            engine.write_run_state(state)
         return state

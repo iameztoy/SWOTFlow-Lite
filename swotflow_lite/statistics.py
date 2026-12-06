@@ -130,7 +130,9 @@ def snapshot(project: object) -> dict:
                      "expected":len(batch["expected"]), "verified": count, "state": state,
                      "ee_verified_mosaics":len(batch["expected"].keys() & verified_groups),
                      "ee_ingesting_mosaics":len(batch["expected"].keys() & ingesting_groups),
-                     "detail":detail})
+                     "cleanup_pending": bool(batch.get("cleanup_pending")),
+                     "detail": detail + (" " + batch.get("cleanup_detail", "Local intermediate cleanup pending.")
+                                         if batch.get("cleanup_pending") else "")})
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),
@@ -143,6 +145,9 @@ def snapshot(project: object) -> dict:
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite group processing during NASA downloads": "enabled" if project.config["lite"].get("process_verified_groups", True) else "disabled",
                "Lite NASA download during zone cleanup": "enabled" if cleanup_overlap_enabled(project.config) else "disabled",
+               "Lite mosaic preparation during zone cleanup": "enabled" if cleanup_overlap_enabled(project.config)
+                         and project.config["lite"].get("prepare_during_cleanup") else "disabled",
+               "Lite batches awaiting local intermediate cleanup": str(sum(bool(b.get("cleanup_pending")) for b in plan.get("batches", []))),
                "Lite local batch lookahead": "enabled" if enabled(project.config) and project.config["lite"].get("prepare_one_ahead") else "disabled",
                "Lite scheduler status":checked_pipeline_state(plan.get('pipeline',{}).get('state','sequential'), rows),
                "Lite originals represented in last verified EE assets":str(verified),

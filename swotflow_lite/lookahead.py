@@ -4,6 +4,7 @@ from pathlib import Path
 
 from swotflow.project.lock import automation_session, upload_lock
 from swotflow_lite import overlap, runner
+from swotflow_lite.deferred_cleanup import BatchCleanup
 from swotflow_lite.handoff import finish_for_export, finishing_batch
 from swotflow_lite.grouped_runner import group_config, verify_group_outputs
 from swotflow_lite.grouping import HEMISPHERE
@@ -120,6 +121,8 @@ def run_pipeline(project, plan, stop, progress, meter):
         previous, future = active
         result = future.result()
         active = None
+        if cleanup.owner is previous:
+            cleanup.join()
         checkpoint = runner.engine.load_automation_run_state(Path(previous["run_dir"]) / "automation_run.json")
         result.run_id = checkpoint.run_id
         runner.engine.append_stage_result(checkpoint, result)
@@ -141,6 +144,10 @@ def run_pipeline(project, plan, stop, progress, meter):
 
     def start_next_download():
         nonlocal early
+        if cleanup.owner is not None:
+            if not cleanup.future.done():
+                return
+            cleanup.join()
         if early is not None:
             if not early.foreground.is_set() or not early.future.done():
                 return
@@ -155,6 +162,7 @@ def run_pipeline(project, plan, stop, progress, meter):
         try:
             early = next_cleanup_download(project, batch, upcoming, path.parent / "lite_runs" / upcoming["id"] / "grouped",
                                           stop, progress)
+            return bool(early and stream is not None and project.config["lite"].get("prepare_during_cleanup", False))
         except (ValueError, OSError) as exc:
             progress(f"Early download deferred to the ordinary batch: {exc}")
 
@@ -172,12 +180,17 @@ def run_pipeline(project, plan, stop, progress, meter):
             streaming_job = (batch, pool.submit(publish, project, batch, stream, progress, preceding=previous))
         stream.notify(filename)
 
-    with automation_session(project.root), ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cloud") as pool:
+    with (automation_session(project.root), ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cloud") as pool,
+          ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cleanup") as cleanup_pool):
+        cleanup = BatchCleanup(project, plan, stop, progress, cleanup_pool)
+        cleanup.recover()
         runner.sync_and_cleanup(project, progress)
         pipeline.update(state="running", detail="One batch ahead on local disk.")
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
             for number, batch, retry in batch_attempts(batches):
+                if cleanup.owner is not None and cleanup.future.done():
+                    cleanup.join()
                 if stop.is_set() or finishing_batch(stop):
                     break
                 if early is not None and early.batch_id != batch["id"]:
@@ -212,6 +225,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                         else:
                             problem = ""  # Proven complete outputs can resume their outstanding local cleanup.
                     if problem and (active or overlap.active_batches(plan, rows)):
+                        if cleanup.owner is not None:
+                            cleanup.join()
                         if not settle():
                             outcome = "attention"
                             break
@@ -232,6 +247,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                     ready = (batch["state"] in {"locally_ready", "cloud_uploading", "ee_pending", "upload_retry_pending"}
                              and not batch.get("local_finish_pending"))
                     frozen_files = None
+                    defer = False
                     if not ready and grouped and local_done and runner.finished_group_local_stages(folder, batch, project):
                         try:
                             frozen_files = files_for_batch(project, batch, folder)
@@ -274,6 +290,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                         if state.errors or not state.preflight_ok or any(
                                 item.get("status") not in {"complete", "upload_pending"} for item in state.year_batches):
                             raise ValueError("; ".join(state.errors) or "The local stage checkpoint requires review.")
+                        defer = getattr(state, "intermediate_cleanup_deferred", False)
                         if legacy:
                             represented, rows = overlap.refresh(project, plan, **watch)
                             if not (runner.batch_verified(batch, represented) or overlap.submitted(batch, represented, rows)):
@@ -281,6 +298,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                             continue
                     files = frozen_files if frozen_files is not None else files_for_batch(project, batch, folder)
                     if stream is not None:
+                        if defer:
+                            cleanup.start(batch, early)
                         stream.finish(files)
                         batch.pop("local_finish_pending", None)
                         record(batch, "locally_ready", "Local processing and source checks finished.")
@@ -323,6 +342,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                 record(batch, "cloud_uploading", "Sending verified local mosaics under the Cloud staging cap.")
                 active = (batch, pool.submit(publish, project, batch, files, progress))
         finally:
+            cleanup.join()
             if early is not None:
                 early.close()
             if stream is not None:
@@ -343,7 +363,8 @@ def run_pipeline(project, plan, stop, progress, meter):
             if overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
                 runner.sync_and_cleanup(project, progress)
                 overlap.refresh(project, plan, **watch)
-                outcome = "complete" if batches and all(b["state"] == "ee_verified" for b in batches) else "attention"
+                outcome = "complete" if batches and all(b["state"] == "ee_verified" and
+                          not b.get("cleanup_pending") for b in batches) else "attention"
             else:
                 outcome = pipeline["state"]
         pipeline.update(state=outcome, detail="One-batch lookahead. See processing batches and Cloud receipts.")

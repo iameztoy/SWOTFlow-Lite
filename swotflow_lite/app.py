@@ -183,6 +183,10 @@ class LiteApp:
         self.cleanup_ahead_control = ttk.Checkbutton(route, text="Download next zone batch during verified cleanup (one writer)",
                                                     variable=self.download_cleanup)
         self.cleanup_ahead_control.grid(row=7, column=0, sticky="w")
+        self.prepare_cleanup = tk.BooleanVar(value=False)
+        self.prepare_cleanup_control = ttk.Checkbutton(route, text="Also prepare and upload complete groups during cleanup",
+                                                       variable=self.prepare_cleanup)
+        self.prepare_cleanup_control.grid(row=8, column=0, sticky="w")
         self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
         self.pending_options.grid(row=5, column=0, sticky="w")
@@ -195,6 +199,7 @@ class LiteApp:
         self.zone_panel = ZonePanel(self, frame)
         self.zone_panel.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         self.zone_panel.refresh()
+        self.download_cleanup.trace_add("write", self.update_route_options)
         self.advanced_visible = tk.BooleanVar(value=False)
         ttk.Checkbutton(frame, text="Show performance, storage and cleanup settings", variable=self.advanced_visible,
                         command=self.toggle_advanced).grid(row=5, column=0, columnspan=2, sticky="w", pady=4)
@@ -281,8 +286,12 @@ class LiteApp:
         if automatic and self.prepare_ahead.get() and LABELS.get(self.vars["grouping"].get()) == HEMISPHERE:
             self.cleanup_ahead_control.grid()
             self.cleanup_ahead_control.configure(state="normal" if self.group_pipeline.get() and self.intermediate.get() else "disabled")
+            self.prepare_cleanup_control.grid()
+            enabled = self.group_pipeline.get() and self.intermediate.get() and self.download_cleanup.get()
+            self.prepare_cleanup_control.configure(state="normal" if enabled else "disabled")
         else:
             self.cleanup_ahead_control.grid_remove()
+            self.prepare_cleanup_control.grid_remove()
         if automatic and (self.overlap_ee.get() or self.prepare_ahead.get()):
             self.pending_options.grid()
         else:
@@ -435,6 +444,7 @@ class LiteApp:
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
         self.download_cleanup.set(l.get("download_during_cleanup", False))
+        self.prepare_cleanup.set(l.get("prepare_during_cleanup", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
         self.group_pipeline.set(l.get("process_verified_groups", True))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
@@ -475,6 +485,7 @@ class LiteApp:
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
             c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
+            c["lite"]["prepare_during_cleanup"] = self.prepare_cleanup.get()
             c["lite"]["process_verified_groups"] = self.group_pipeline.get()
             c["lite"]["recover_staging"] = self.recover_staging.get()
             c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()

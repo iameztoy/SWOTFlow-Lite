@@ -8,6 +8,29 @@ from swotflow.processing import download
 from swotflow.verification.download import provider_integrity
 from swotflow_lite.group_pipeline import VerifiedGroups
 
+MAX_EARLY_FILES = 8
+MAX_EARLY_BYTES = 256 * 2**20
+
+
+def prioritize_complete_groups(ordered, groups):
+    """Prefer whole passes that fit the early budget. Keep every other name in order."""
+    seen = set()
+    preferred = []
+    size = 0
+    for name in ordered:
+        if name in seen:
+            continue
+        group = groups[name]
+        seen.update(group)
+        sizes = [item.get("size", 0) for item in group.values()]
+        if (all(isinstance(n, int) and n > 0 for n in sizes)
+                and len(preferred) + len(group) <= MAX_EARLY_FILES
+                and size + sum(sizes) <= MAX_EARLY_BYTES):
+            preferred.extend(group)
+            size += sum(sizes)
+    chosen = set(preferred)
+    return preferred + [name for name in ordered if name not in chosen]
+
 
 class CleanupDownload:
     """Own one real downloader until the next normal group-processing stage adopts it."""
@@ -21,6 +44,7 @@ class CleanupDownload:
         self.stop = stop
         self.cancelled = Event()
         self.foreground = Event()
+        self.cleanup_done = None
         self.lock = Lock()
         self.report = progress
         self.early_names = {}
@@ -36,21 +60,31 @@ class CleanupDownload:
     def is_set(self):
         return self.cancelled.is_set() or self.stop.is_set()
 
+    def bounded(self):
+        release = getattr(self, "cleanup_done", None)
+        return not self.foreground.is_set() or (release is not None and not release.is_set())
+
+    def select(self, preview):
+        ordered = self.groups.select(preview)
+        return prioritize_complete_groups(ordered, self.groups.groups) if self.bounded() else ordered
+
     def width(self, granule):
         """One original at a time until adoption. Never anticipate reclaimed space."""
-        if self.foreground.is_set() or self.is_set():
+        if not self.bounded() or self.is_set():
             return self.config.batch_size
         size, _, _ = provider_integrity(granule)
-        while not self.foreground.is_set() and not self.is_set():
-            if (len(self.early_names) < 8 and self.early_bytes + size <= 256 * 2**20
+        while self.bounded() and not self.is_set():
+            if (len(self.early_names) < MAX_EARLY_FILES and self.early_bytes + size <= MAX_EARLY_BYTES
                     and shutil.disk_usage(self.config.output_folder).free >= self.reserve + size):
                 with self.lock:
-                    if self.foreground.is_set() or self.is_set():
+                    if not self.bounded() or self.is_set():
                         return self.config.batch_size
                     self.early_names[granule.file_name] = size
                     self.early_bytes += size
                 return 1
-            self.foreground.wait(0.25)
+            event = getattr(self, "cleanup_done", None) if self.foreground.is_set() else self.foreground
+            if event is not None:
+                event.wait(0.25)
         return self.config.batch_size
 
     def relay(self, count, total, message):
@@ -66,7 +100,7 @@ class CleanupDownload:
     def fetch(self):
         try:
             return download.run_download(self.config, progress_callback=self.relay, stop_event=self,
-                                         on_selection=self.groups.select, on_verified=self.verified,
+                                         on_selection=self.select, on_verified=self.verified,
                                          transfer_width=self.width)
         finally:
             self.groups.ready.put(None)
@@ -95,12 +129,17 @@ class CleanupDownload:
 def next_cleanup_download(project, current, upcoming, folder, stop, progress):
     """Only untouched, disjoint batches with an authenticated session and disk headroom."""
     from swotflow_lite.grouped_runner import group_config
+    from swotflow_lite.grouping import source_group_key, HEMISPHERE
     from swotflow_lite.runner import storage_problem
 
     if (stop.is_set() or not download.session_authenticated()
             or upcoming.get("state") != "pending" or upcoming.get("run_dir")
             or (folder / "automation_run.json").exists()
-            or not current["expected"].keys().isdisjoint(upcoming["expected"])
+            or not {n.casefold() for n in current["expected"]}.isdisjoint(n.casefold() for n in upcoming["expected"])):
+        return None
+    # Distinct filenames in adjacent latitude bands can still belong to the same output.
+    prior_groups = {source_group_key(n, HEMISPHERE) for n in current["expected"]}
+    if (not prior_groups.isdisjoint(source_group_key(n, HEMISPHERE) for n in upcoming["expected"])
             or storage_problem(project, upcoming)):
         return None
     config = group_config(project, upcoming, folder, False)

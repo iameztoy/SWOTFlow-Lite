@@ -73,6 +73,13 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if early is not None and not early.matches(config, download_config):
         early.close()
+        # A changed configuration must not start a full-width replacement while
+        # the previous window is still using the disk for cleanup.
+        released = getattr(early, "cleanup_done", None)
+        if released is not None:
+            while not released.wait(.25):
+                if stop and stop.is_set():
+                    break
         early = None
     groups = early.groups if early else VerifiedGroups(config, state.config.project_root)
     cancelled = Event()
@@ -97,6 +104,8 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
 
     def run_stage(stage: str, members: set[str], folder: Path) -> engine.AutomationStageResult:
         config = deepcopy(groups.config)
+        if early is not None and getattr(early, "cleanup_done", None) is not None and early.bounded():
+            config[stage]["workers"] = 1
         config["automation"]["lite_recovery_inputs"] = sorted(members)
         # Shared manifests and proofs remain authoritative. Per-wave diagnostic
         # files never overwrite the final batch report or a preceding failure.
@@ -140,10 +149,13 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
                         break
                     ready.extend(another)
                 width = max(1, int(groups.config["mosaic"].get("workers", 1)))
-                for offset in range(0, len(ready), width):
+                offset = 0
+                while offset < len(ready):
                     if stopping.is_set():
                         break
-                    wave = ready[offset:offset + width]
+                    bounded = early is not None and getattr(early, "cleanup_done", None) is not None and early.bounded()
+                    wave = ready[offset:offset + (1 if bounded else width)]
+                    offset += len(wave)
                     members = {n for group in wave for n in group}
                     folder = path.parent / "verified_groups" / digest(sorted(members))[:20]
                     extracted = run_stage("extract", members, folder)
