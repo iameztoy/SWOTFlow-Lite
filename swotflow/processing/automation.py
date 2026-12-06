@@ -116,6 +116,7 @@ def source_transfer_error(message: str) -> bool:
                                             "connection reset", "connection aborted", "connection timed out",
                                             "connection refused", "connection broken", "read operation timed out",
                                             "temporary failure in name resolution", "name resolution error",
+                                            "nameresolutionerror", "getaddrinfo failed",
                                             "connect timeout", "temporarily unavailable",
                                             "incompleteread", "remote end closed connection")))
 
@@ -1205,7 +1206,9 @@ def execute_download_result(
         with log_path.open("a", encoding="utf-8", newline="") as log_handle:
             log_handle.write(f"ERROR: {exc}\n")
             log_handle.write(traceback.format_exc())
-        if is_retryable_download_message(str(exc)):
+        from swotflow.catalog.history import CatalogueUnavailable
+        retryable = isinstance(exc, CatalogueUnavailable) or is_retryable_download_message(str(exc))
+        if retryable:
             message = (
                 "CMR search failed or timed out. This is usually temporary; "
                 f"automation can continue with later tiles and retry this tile. Log: {log_path}"
@@ -1223,7 +1226,7 @@ def execute_download_result(
             message=message,
             config_path=str(tile_config_path),
             log_path=str(log_path),
-            retry_source_download=is_retryable_download_message(str(exc)),
+            retry_source_download=retryable,
         )
 
 

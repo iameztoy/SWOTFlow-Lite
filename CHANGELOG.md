@@ -1,5 +1,12 @@
 # Release history
 
+## 0.18.1 - 6 December 2026
+
+- Earth Engine discovery, automatic Google token refresh and inventory reads now have connection and read timeouts. Lite retries interrupted reads and token exchanges up to three times. Image imports keep their existing journaled request IDs. Only a confirmed HTTP 404 can mark an asset absent.
+- An interruption while checking an already staged TIFF before submission gets its own retries. A later batch can reuse the verified bucket generation or restage the retained TIFF after a recorded cleanup. Statistics keeps it pending until Earth Engine verifies its provenance.
+- Verified NASA scans use the known POCLOUD provider for both SWOT catalogues. Temporary connection and service failures keep the entire unverified window pending for catch-up and Resume. Other windows can continue. A partial catalogue cannot authorize a mosaic.
+- A rejected Earthdata sign-in leaves the session ready for a new sign-in. Existing projects retain their saved plan, upload history and processing settings.
+
 ## 0.18.0 - 6 December 2026
 
 - Process offers an optional **Also prepare and upload complete groups during cleanup** setting for automatic zone/hemisphere runs. Once all mosaics in the previous batch have verified source membership, one worker can clean its originals and extractions while the next batch prepares complete passes for the existing Cloud uploader. Existing projects keep their previous setting.

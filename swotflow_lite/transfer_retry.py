@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
-from swotflow.earthengine.cloud.recovery import independent_upload
+from swotflow.earthengine.cloud.recovery import independent_upload, staged_without_submission
 from swotflow_lite.grouping import PlannedGroups
 from swotflow_lite.overlap import active_batches
 
@@ -14,9 +14,11 @@ def due(row: dict, batch_id: str, now: datetime) -> bool:
             or row.get("submitted_at") or not independent_upload(row)):
         return False
     if row["state"] == "LOCAL_RETRY":
-        if row.get("release_from") != "TRANSFER_RETRY":
+        if row.get("release_from") not in {"TRANSFER_RETRY", "STAGED"}:
             return False
-    elif row["state"] != "TRANSFER_RETRY" or row.get("generation"):
+    elif row["state"] != "TRANSFER_RETRY":
+        return False
+    elif row.get("generation") and not (row.get("retry_staged_read") and staged_without_submission(row)):
         return False
     rounds = row.get("interbatch_rounds", 0)
     if not rounds:
@@ -76,7 +78,7 @@ def admit_interrupted_transfer(worker) -> None:
         except (ValueError, OSError) as exc:
             worker.logger.warning("Retaining interrupted mosaic %s for review: %s", asset, exc)
             continue
-        if resumed["state"] in {"PREPARED", "TRANSFERRING"}:
+        if resumed["state"] in {"PREPARED", "TRANSFERRING", "STAGED"}:
             worker.exclusive_retry_asset = asset if exclusive else ""
             worker.logger.info("Retrying interrupted transfer from %s during %s: %s", owner, batch_id, asset)
             return

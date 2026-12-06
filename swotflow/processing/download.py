@@ -465,10 +465,13 @@ def authenticate(
     """Authenticate with Earthdata Login without storing credentials by default."""
     global _AUTHENTICATED
     earthaccess = earthaccess_module or import_earthaccess()
+    _AUTHENTICATED = False
     try:
         auth = earthaccess.login(strategy=strategy, persist=persist)
     except (TypeError, ValueError):
         auth = earthaccess.login(persist=persist)
+    if getattr(auth, "authenticated", True) is False:
+        raise RuntimeError("Earthdata sign-in did not succeed. Sign in again before downloading new originals.")
     _AUTHENTICATED = True
     return auth
 
@@ -511,12 +514,25 @@ def build_earthaccess_granule_query(
     earthaccess: Any,
     query: DownloadQuery,
     granule_name: str | Sequence[str],
+    timeout_seconds: int = DEFAULT_CMR_REQUEST_TIMEOUT_SECONDS,
 ) -> Any:
     """Build an earthaccess DataGranules query equivalent to search_data kwargs."""
     granule_query = earthaccess.granule_query()
     granule_query = granule_query.short_name(query.collection_short_name)
-    granule_query = granule_query.provider("POCLOUD")
-    granule_query = granule_query.cloud_hosted(True)
+    provider = "POCLOUD"
+    # These verified SWOT collections both live at POCLOUD. earthaccess
+    # cloud_hosted(True) would repeat an unbounded HTTPS lookup just to set
+    # that same provider. Other collections keep public provider discovery,
+    # using the same timeout and retry rules as the actual catalogue reads.
+    if query.collection_short_name not in ("SWOT_L2_HR_Raster_100m_D", "SWOT_L2_HR_Raster_D"):
+        import requests
+        from swotflow.catalog.history import request_page
+        result = request_page(requests, "https://cmr.earthdata.nasa.gov/search/collections.umm_json",
+                              {}, timeout_seconds, params={"cloud_hosted": "true", "short_name": query.collection_short_name,
+                                                         "page_size": 1}).json()
+        if int(result["hits"]) > 0:
+            provider = result["items"][0]["meta"]["provider-id"]
+    granule_query = granule_query.provider(provider)
     downloadable = getattr(granule_query, "downloadable", None)
     if callable(downloadable):
         granule_query = downloadable(True)
@@ -548,7 +564,7 @@ def run_search_paged(
     if not hasattr(earthaccess, "granule_query"):
         raise RuntimeError("earthaccess.granule_query is not available.")
 
-    granule_query = build_earthaccess_granule_query(earthaccess, query, granule_name)
+    granule_query = build_earthaccess_granule_query(earthaccess, query, granule_name, timeout_seconds)
     limit: Optional[int] = None if count == -1 else max(0, count)
     total_hits: Optional[int] = None
     if limit == 0:

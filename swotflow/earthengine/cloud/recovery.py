@@ -29,6 +29,13 @@ def deferred_submission(row):
     return bool(row.get("submit_deferred")) and saved_submission(row)
 
 
+def staged_without_submission(row):
+    """A recorded bucket generation with no intent to import it into EE."""
+    return bool(row.get("generation") and row.get("staged_at") and row.get("request_id")
+                and not any(row.get(k) for k in ("submitted_at", "operation", "manual_import"))
+                and "submitted_numeric_orbit_ids" not in row)
+
+
 def independent_upload(row):
     """Read the durable evidence for a file that can wait while other mosaics proceed."""
     if row.get("manual_import"):
@@ -43,6 +50,9 @@ def independent_upload(row):
         return not row.get("operation") and not row.get("submitted_at") and not row.get("deleted_at")
     if row["state"] == "LOCAL_RETRY" and row.get("release_from") == "TRANSFER_RETRY":
         return bool(row.get("deleted_at")) and not row.get("operation") and not row.get("submitted_at")
+    if row["state"] == "LOCAL_RETRY" and row.get("release_from") == "STAGED":
+        return (staged_without_submission(row) and bool(row.get("deleted_at"))
+                and row.get("released_generation") == row["generation"])
     return (row["state"] in {"FAILED", "LOCAL_RETRY"} and bool(row.get("operation"))
             and row.get("ee_file_failure") in {"temporary", "image"})
 

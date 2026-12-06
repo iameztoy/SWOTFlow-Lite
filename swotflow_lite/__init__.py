@@ -1,3 +1,3 @@
 """SWOTFlow Lite: bounded local processing and ordinary Cloud-to-EE ingestion."""
 
-__version__ = "0.18.0"
+__version__ = "0.18.1"

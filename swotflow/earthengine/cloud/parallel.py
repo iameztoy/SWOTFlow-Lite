@@ -8,7 +8,7 @@ from queue import SimpleQueue, Empty
 import time
 
 from swotflow.earthengine.cloud.journal import utc
-from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission
+from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission, staged_without_submission
 from swotflow.earthengine.cloud.transport import CloudHTTPError, CloudServiceError, transient_transfer_error
 
 
@@ -57,9 +57,11 @@ def run_parallel(worker, items, deadline):
             attempts[key] = attempts.get(key, 0) + 1
             delay = worker.config.upload.retry_wait_seconds
             transient = worker.continue_transfers and transient_transfer_error(exc)
-            if transient and phase == "transfer":
+            before_import = phase == "submit" and row["state"] == "STAGED" and staged_without_submission(row)
+            if transient and (phase == "transfer" or before_import):
                 # Count the interrupted attempts across restarts without logging bearer URLs.
-                row["transfer_interruptions"] = row.get("transfer_interruptions", 0) + 1
+                counter = "pre_submit_interruptions" if before_import else "transfer_interruptions"
+                row[counter] = row.get(counter, 0) + 1
                 delay = min(30, delay * attempts[key])
                 # Earlier parked files get one fresh transfer attempt per eligible
                 # later batch. New files retain their normal immediate retries.
@@ -67,6 +69,8 @@ def run_parallel(worker, items, deadline):
                 round_limit = 1 if later and later == worker.lite_batch_id else max(3, retries)
                 if attempts[key] >= round_limit:
                     row.update(state="TRANSFER_RETRY", deferred_at=utc())
+                    if before_import:
+                        row["retry_staged_read"] = True
                 retry_limits[key] = round_limit
             elif transient and phase == "submit" and saved_submission(row):
                 # The POST may already have succeeded. Keep its file, generation

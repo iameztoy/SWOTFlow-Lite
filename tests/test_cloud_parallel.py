@@ -117,6 +117,80 @@ class CloudParallelTests(unittest.TestCase):
         self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
         return first, following, row
 
+    def test_interrupted_staging_read_retries_before_import_without_another_transfer(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        first, _ = self.two_batch_plan()
+        read = self.transport.object
+        interrupted = []
+
+        def read_staged(row):
+            if row["state"] == "STAGED" and not interrupted:
+                interrupted.append(row["request_id"])
+                raise TransferInterrupted("Read staged object interrupted")
+            return read(row)
+
+        with mock.patch.object(self.transport, "object", side_effect=read_staged):
+            self.assertEqual(self.run_worker(), 0)
+        self.assertEqual(self.transport.requests, interrupted)
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "VERIFIED")
+
+    def test_repeated_staging_read_failure_parks_generation_for_next_batch(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        first, following = self.two_batch_plan()
+        read = self.transport.object
+
+        def read_staged(row):
+            if row["state"] == "STAGED":
+                raise TransferInterrupted("Read staged object interrupted")
+            return read(row)
+
+        with mock.patch.object(self.transport, "object", side_effect=read_staged):
+            self.assertEqual(self.run_worker(), 2)
+        parked = self.worker.journal.get(first.asset_id)
+        self.assertEqual((parked["state"], parked["pre_submit_interruptions"]), ("TRANSFER_RETRY", 3))
+        self.assertFalse(self.transport.requests)
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), parked["size"])
+        self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "0")
+        self.worker.lite_batch_id = "following"
+        self.items = [following]
+        proof = self.worker.store.artifact(following.local_file)
+        self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+        self.assertEqual(self.run_worker(), 0)
+        done = self.worker.journal.get(first.asset_id)
+        self.assertEqual((done["state"], done["request_id"], done["receipt"]),
+                         ("VERIFIED", parked["request_id"], parked["receipt"]))
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertEqual(len(set(self.transport.requests)), 2)
+        self.assertFalse(self.transport.objects)
+        self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "2")
+
+    def test_old_released_unsubmitted_stage_restages_once_without_confusing_uncertain_rows(self):
+        from swotflow.earthengine.cloud.journal import utc
+        from swotflow.earthengine.cloud.recovery import release_staging
+        from swotflow_lite.transfer_retry import due
+        first, following = self.two_batch_plan()
+        row = self.worker.prepare(first)
+        self.worker.prepare_transfer(row)
+        generation = self.transport.upload(row, first.local_file, self.worker.secrets)
+        row.update(state="STAGED", generation=generation, staged_at=utc())
+        self.worker.save(row)
+        self.assertTrue(release_staging(self.worker, row))
+        self.assertTrue(due(row, "following", datetime.now(timezone.utc)))
+        for uncertain in ({"submitted_at": utc()}, {"operation": "active"}, {"submitted_numeric_orbit_ids": False},
+                          {"released_generation": "another-generation"}):
+            self.assertFalse(due({**row, **uncertain}, "following", datetime.now(timezone.utc)))
+        self.worker.lite_batch_id = "following"
+        self.items = [following]
+        proof = self.worker.store.artifact(following.local_file)
+        self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+        self.assertEqual(self.run_worker(), 0)
+        done = self.worker.journal.get(first.asset_id)
+        self.assertEqual((done["state"], done["request_id"]), ("VERIFIED", row["request_id"]))
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 2)
+        self.assertEqual(self.transport.requests.count(row["request_id"]), 1)
+        self.assertFalse(self.transport.objects)
+
     def test_interrupted_ee_post_recovers_original_operation_while_other_batches_progress(self):
         from swotflow.earthengine.cloud.recovery import deferred_submission, release_staging
         from swotflow.earthengine.cloud.transport import CloudServiceError

@@ -85,6 +85,63 @@ class VerifiedDownloadTests(unittest.TestCase):
         self.assertEqual((config.output_folder / second.name).read_bytes(), b"downloaded")
         self.assertTrue((config.output_folder / (second.name + ".incomplete")).exists())
 
+    def test_catalogue_dns_outage_holds_the_window_and_recovers_without_partial_mosaics(self):
+        import requests
+        from swotflow.processing import automation as engine
+        from swotflow_lite.download_recovery import batch_attempts, pending_source
+        from swotflow_lite.partial_batch import available_groups
+        from tests.test_download_tool import FakeGranuleQuery
+
+        one = self.granule()
+        endpoint = FakePagedEarthaccess([one])
+        first, second = endpoint.granule_query(), endpoint.granule_query()
+        state = engine.ensure_run_state(engine.AutomationConfig(
+            self.root, {}, ["UTM30R"], self.config.start_date, self.config.end_date,
+            run_id="network", run_dir=self.root / "run"))
+        state.preflight_ok = True
+        batch = {"expected": {one.name: "saved"}, "state": "planned"}
+        healthy = {"state": "planned"}
+        path = self.root / "cfg.yaml"
+        with mock.patch.object(engine, "load_download_config_file", return_value=self.config), \
+             mock.patch.object(d, "import_earthaccess", return_value=endpoint), \
+             mock.patch.object(FakeGranuleQuery, "cloud_hosted", side_effect=AssertionError("unbounded provider lookup")), \
+             mock.patch.object(history.time, "sleep"):
+            visits = iter(batch_attempts([batch, healthy]))
+            self.assertEqual(next(visits), (1, batch, False))
+            with mock.patch.object(endpoint, "granule_query", side_effect=[first, second]), \
+                 mock.patch.object(second.session, "get", side_effect=requests.ConnectionError("getaddrinfo failed")) as get:
+                failed = engine.execute_download_result(state, "UTM30R", path)
+            self.assertEqual(get.call_count, 3)
+            self.assertTrue(failed.retry_source_download)
+            self.assertEqual(endpoint.downloaded, [])
+            engine.append_stage_result(state, failed)
+            state = engine.load_automation_run_state(state.json_path)
+            batch["state"], batch["detail"] = pending_source(state, batch, False)
+            self.assertEqual(batch["state"], "download_pending")
+            self.assertEqual(available_groups(batch), {})
+            self.assertIn("whole window", batch["detail"])
+            self.assertEqual(next(visits), (2, healthy, False))
+            self.assertEqual(next(visits), (1, batch, True))
+            fixed = engine.execute_download_result(state, "UTM30R", path)
+        self.assertEqual(fixed.status, "success", fixed.message)
+        self.assertEqual(endpoint.downloaded, [one.name])
+        ledger = history.CatalogHistory(history.history_path(self.config.manifest_csv))
+        self.assertCountEqual([row["status"] for row in ledger.scans()], ["failed", "complete"])
+        self.assertTrue(engine.is_retryable_download_message("NameResolutionError: [Errno 11001] getaddrinfo failed"))
+
+    def test_rejected_nasa_login_is_not_cached(self):
+        from types import SimpleNamespace
+        endpoint = mock.Mock()
+        endpoint.login.side_effect = [SimpleNamespace(authenticated=False), SimpleNamespace(authenticated=True)]
+        with mock.patch.object(d, "_AUTHENTICATED", False):
+            with self.assertRaisesRegex(RuntimeError, "sign-in did not succeed"):
+                d.ensure_authenticated(endpoint)
+            self.assertFalse(d.session_authenticated())
+            d.ensure_authenticated(endpoint)
+            d.ensure_authenticated(endpoint)
+            self.assertTrue(d.session_authenticated())
+            self.assertEqual(endpoint.login.call_count, 2)
+
     def test_same_size_corruption_fails_and_retry_quarantines_file(self) -> None:
         g = self.granule(data=b"abcdefghij")
         fake = FakePagedEarthaccess([g])  # writes ten bytes, but wrong content

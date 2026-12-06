@@ -1,11 +1,16 @@
 """Google JSON API transport with restartable, checksum-checked transfers."""
 import base64
 import hashlib
+import logging
 import re
+import time
 from urllib.parse import parse_qs, quote, urlparse
 import requests
 
 from swotflow.earthengine.cloud.auth import browser_credentials
+
+EE_REQUEST_TIMEOUT = (10, 30)  # Connect (including TLS) and read inactivity, in seconds.
+
 
 class CloudHTTPError(RuntimeError):
     def __init__(self, action, status):
@@ -22,6 +27,35 @@ class CloudServiceError(RuntimeError):
 
 class TransferInterrupted(RuntimeError):
     """A resumable network failure. Messages must never contain a session URL."""
+
+
+class EarthEngineSession(requests.Session):
+    """Bound discovery, OAuth refresh and EE reads, using the usual Requests proxy/TLS settings."""
+
+    def __init__(self, token_uri):
+        super().__init__()
+        self.token_uri = token_uri
+
+    def request(self, method, url, **kwargs):
+        safe_to_retry = method.upper() in {"GET", "HEAD"} or (method.upper() == "POST" and url == self.token_uri)
+        attempts = 3 if safe_to_retry else 1
+        # The Earth Engine SDK's default deadline is zero, including during Initialize.
+        kwargs["timeout"] = EE_REQUEST_TIMEOUT
+        for attempt in range(1, attempts + 1):
+            try:
+                return super().request(method, url, **kwargs)
+            except requests.exceptions.SSLError as exc:
+                # Certificate/configuration errors need attention; never bypass verification.
+                if "certificate" in str(exc).lower():
+                    raise CloudServiceError("Earth Engine certificate verification failed. Check the connection and trusted certificates.") from None
+                if attempt == attempts:
+                    raise TransferInterrupted("Earth Engine TLS connection interrupted. The saved queue can resume.") from None
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+                if attempt == attempts:
+                    raise TransferInterrupted(f"Earth Engine connection interrupted after {attempts} attempt(s). The saved queue can resume.") from None
+            logging.getLogger(__name__).warning("Retrying Earth Engine after a connection interruption (attempt %s of %s).",
+                                                attempt + 1, attempts)
+            time.sleep(2 ** (attempt - 1))
 
 
 def transient_transfer_error(error):
@@ -51,12 +85,20 @@ class GoogleTransport:
     def __init__(self, config, credentials=None, http=None, ee_module=None):
         from google.auth.transport.requests import AuthorizedSession
         import ee
+        from ee._cloud_api_utils import _Http
         self.config = config
         if credentials is None:
             credentials = browser_credentials(config.project)
-        self.http = http or AuthorizedSession(credentials)
         self.ee = ee_module or ee
-        self.ee.Initialize(credentials=credentials, project=config.project)
+        # Reuse the pinned EE SDK's Requests-to-httplib2 adapter. The SDK wraps
+        # this same transport for its own OAuth refresh before fetching discovery.
+        session = EarthEngineSession(credentials.token_uri)
+        try:
+            self.ee.Initialize(credentials=credentials, project=config.project, http_transport=_Http(session))
+        except Exception:
+            session.close()
+            raise
+        self.http = http or AuthorizedSession(credentials)
 
     def request(self, method, url, *, action, **kwargs):
         try:
@@ -241,7 +283,10 @@ class GoogleTransport:
             return self.ee.data.getAsset(asset_id)
         except Exception as exc:
             # Only an explicit not-found response permits a submission decision.
-            if "not found" in str(exc).lower() or "does not exist" in str(exc).lower():
+            # The pinned EE SDK wraps googleapiclient's HttpError as EEException.
+            response_error = exc.__cause__ or exc.__context__
+            if any(getattr(getattr(error, "resp", None), "status", None) == 404
+                   for error in (exc, response_error)):
                 return None
             raise
 

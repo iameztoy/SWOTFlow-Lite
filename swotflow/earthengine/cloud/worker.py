@@ -6,7 +6,9 @@ import uuid
 from swotflow.earthengine.uploader import EarthEngineUIUploader, UploadItem, now_iso
 from swotflow.earthengine.cloud.config import CloudConfig
 from swotflow.earthengine.cloud.journal import CloudJournal, utc
-from swotflow.earthengine.cloud.recovery import deferred_submission, ee_file_failure, independent_upload, release_staging
+from swotflow.earthengine.cloud.recovery import (
+    deferred_submission, ee_file_failure, independent_upload, release_staging, staged_without_submission,
+)
 from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest, submitted_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
@@ -215,18 +217,22 @@ class CloudUploader(EarthEngineUIUploader):
                 if existing.get("operation") or existing.get("submitted_at") or existing.get("deleted_at"):
                     raise ValueError("Inconsistent deferred transfer receipt. Review before resubmitting.")
                 # The original reservation, resumable session and EE request ID still own this TIFF.
-                existing.update(state="TRANSFERRING", error="", local_file=str(item.local_file))
+                staged = existing.pop("retry_staged_read", False) and staged_without_submission(existing)
+                existing.update(state="STAGED" if staged else "TRANSFERRING", error="", local_file=str(item.local_file))
                 self.save(existing)
             elif existing["state"] == "LOCAL_RETRY":
                 # The earlier generation was released. Re-admit it under today's cap.
                 if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
                     return existing
-                request_id = (existing["request_id"] if existing.get("release_from") == "TRANSFER_RETRY"
-                              and not existing.get("submitted_at") and not existing.get("operation") else uuid.uuid4().hex)
+                unsent_transfer = (existing.get("release_from") == "TRANSFER_RETRY"
+                                   and not existing.get("submitted_at") and not existing.get("operation"))
+                unsent_stage = existing.get("release_from") == "STAGED" and staged_without_submission(existing)
+                request_id = existing["request_id"] if unsent_transfer or unsent_stage else uuid.uuid4().hex
                 existing.update(state="PREPARED", request_id=request_id, secret_id=uuid.uuid4().hex,
                                 operation="", error="", submitted_at="", local_file=str(item.local_file))
                 existing.pop("ee_file_failure", None)
                 existing.pop("capacity_pending", None)
+                existing.pop("retry_staged_read", None)
                 for key in ("generation", "deleted_at", "staged_at"):
                     existing.pop(key, None)
                 self.save(existing)

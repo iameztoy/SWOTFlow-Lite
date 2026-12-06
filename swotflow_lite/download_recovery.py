@@ -41,5 +41,7 @@ def pending_source(state, batch: dict, retry: bool) -> tuple[str, str] | None:
         batch["local_holds"] = {"download": list(names)}
         next_step = ("Still pending. Start / Resume retries this window." if retry else
                      "Continuing other batches; this window is queued for one catch-up attempt.")
+        if not names:
+            next_step += " The whole window awaits a complete source check."
         return "download_pending", f"{next_step} {result.message}"
     return None

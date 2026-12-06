@@ -35,6 +35,49 @@ class HistoryTests(unittest.TestCase):
         preview = h.search_with_history(self.config, FakePagedEarthaccess(granules), **kwargs)
         return self.ledger.snapshot(preview.history_scan_id)
 
+    def test_temporary_service_response_retries_same_page_and_respects_long_cooldown(self):
+        limited = mock.Mock(status_code=429, headers={"Retry-After": "4"})
+        success = mock.Mock(status_code=200)
+        session = mock.Mock()
+        session.get.side_effect = [limited, success]
+        with mock.patch.object(h.time, "sleep") as sleep:
+            headers = {"cmr-search-after": "same-page"}
+            self.assertIs(h.request_page(session, "https://example.test", headers, 12), success)
+            sleep.assert_called_once_with(4)
+            self.assertEqual(session.get.call_args_list[0], session.get.call_args_list[1])
+            self.assertEqual(session.get.call_args.kwargs["timeout"], 12)
+        limited.headers["Retry-After"] = "3600"
+        session.get.side_effect = [limited]
+        with mock.patch.object(h.time, "sleep") as sleep, self.assertRaises(h.CatalogueUnavailable):
+            h.request_page(session, "https://example.test", {}, 12)
+        sleep.assert_not_called()
+
+    def test_permission_error_needs_review_and_never_uses_an_incomplete_page(self):
+        import requests
+        denied = mock.Mock(status_code=403)
+        denied.raise_for_status.side_effect = requests.HTTPError("403 Forbidden")
+        session = mock.Mock()
+        session.get.return_value = denied
+        with self.assertRaises(requests.HTTPError):
+            h.request_page(session, "https://example.test", {}, 12)
+        session.get.assert_called_once()
+
+    def test_custom_collection_provider_uses_bounded_public_lookup(self):
+        import requests
+        fake = FakePagedEarthaccess([])
+        granules = fake.granule_query()
+        query = d.build_download_query(replace(self.config, collection_short_name="another_product"))
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"hits": 1, "items": [{"meta": {"provider-id": "OTHER"}}]}
+        with mock.patch.object(fake, "granule_query", return_value=granules), \
+             mock.patch.object(granules, "provider", wraps=granules.provider) as provider, \
+             mock.patch.object(requests, "get", side_effect=[requests.Timeout(), response]) as get, \
+             mock.patch.object(h.time, "sleep"):
+            d.build_earthaccess_granule_query(fake, query, query.granule_patterns, 11)
+        provider.assert_called_once_with("OTHER")
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(get.call_args.kwargs["timeout"], 11)
+
     def test_preview_only_persists_excluded_versions_and_repeated_searches(self) -> None:
         old, new = self.granule(), self.granule("02", "G2")
         first = self.search([old, new])

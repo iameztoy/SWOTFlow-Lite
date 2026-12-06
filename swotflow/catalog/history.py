@@ -22,7 +22,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
-from requests.exceptions import ConnectionError as RequestsConnectionError, Timeout as RequestsTimeout
+from requests.exceptions import ChunkedEncodingError, ConnectionError as RequestsConnectionError, SSLError, Timeout as RequestsTimeout
 
 from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata, product_identity_key, processing_level_rank
 from swotflow.core.temporal import validate_acquisition_window
@@ -202,23 +202,31 @@ def product_record(granule: Any, query: str) -> dict:
             "data_granule": safe_metadata(umm.get("DataGranule", {})), "links": safe_metadata(g.links)}
 
 
-def request_page(session: Any, url: str, headers: dict, timeout: int) -> Any:
+class CatalogueUnavailable(RuntimeError):
+    """A temporary catalogue failure. No partial source selection is authoritative."""
+
+
+def request_page(session: Any, url: str, headers: dict, timeout: int, *, params: dict | None = None) -> Any:
     """Retry bounded transient failures; never save authentication headers."""
     for attempt in range(3):
         try:
-            response = session.get(url, headers=headers, params={"page_size": PAGE_SIZE}, timeout=timeout)
-            if getattr(response, "status_code", 200) in (429, 500, 502, 503, 504) and attempt < 2:
+            response = session.get(url, headers=headers, timeout=timeout,
+                                   params=params if params is not None else {"page_size": PAGE_SIZE})
+            status = getattr(response, "status_code", 200)
+            if status in (408, 429, 500, 502, 503, 504):
                 retry = response.headers.get("Retry-After", "2")
                 delay = float(retry) if str(retry).isdigit() else 2 ** (attempt + 1)
-                if delay > 60:
-                    response.raise_for_status()
+                if attempt == 2 or delay > 60:
+                    raise CatalogueUnavailable(f"NASA catalogue temporarily unavailable (HTTP {status}).")
                 time.sleep(max(1, delay))
                 continue
             response.raise_for_status()
             return response
-        except (TimeoutError, ConnectionError, RequestsTimeout, RequestsConnectionError):
+        except SSLError:
+            raise
+        except (TimeoutError, ConnectionError, RequestsTimeout, RequestsConnectionError, ChunkedEncodingError) as exc:
             if attempt == 2:
-                raise
+                raise CatalogueUnavailable("NASA catalogue temporarily unavailable after three connection attempts.") from exc
             time.sleep(2 ** attempt)
     raise RuntimeError("NASA request retry limit reached")
 
@@ -256,7 +264,7 @@ def search_with_history(config: Any, earthaccess: Any = None, progress: Callable
                 results.extend(raw)
                 status = "unverified"
                 continue
-            q = d.build_earthaccess_granule_query(earthaccess, query, query.granule_patterns)
+            q = d.build_earthaccess_granule_query(earthaccess, query, query.granule_patterns, config.search_request_timeout_seconds)
             headers = dict(getattr(q, "headers", {}) or {})
             total, received, page, seen_tokens, seen_concepts = None, 0, 0, set(), set()
             while True:
@@ -276,7 +284,7 @@ def search_with_history(config: Any, earthaccess: Any = None, progress: Callable
                             "request_id": response_headers.get("cmr-request-id", ""),
                             "timed_out": response_headers.get("cmr-timed-out", "false")}, products)
                 if response_headers.get("cmr-timed-out", "false").lower() == "true":
-                    raise ValueError("NASA reported an incomplete timed-out response")
+                    raise CatalogueUnavailable("NASA reported an incomplete timed-out response. The whole window needs a complete scan.")
                 if total is not None and hits != total:
                     raise ValueError("NASA hit count changed during pagination; repeat the search")
                 total = hits
