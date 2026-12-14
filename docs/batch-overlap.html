@@ -1,44 +1,134 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.14.3 — overlap</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}</style><pre># Batch overlap and worker tuning — v0.14.3
-
-In **Process**, select **Fully automatic** and optionally enable **Prepare the next batch while EE ingests the previous one**. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.
-
-With ingestion overlap alone, Lite starts preparing the next batch after it finishes Cloud transfers and saves the previous batch’s ingestion task IDs. To prepare locally during those transfers, enable the additional one-batch option below.
-
-**Maximum unfinished ingestion batches** defaults to 2 (range 1–8). This is separate from **Maximum active EE ingestions** and **Concurrent Cloud transfers**. The uploader may need to wait for earlier ingestions within a large batch to respect the EE limit. The benefit therefore depends on batch size, available work and ingestion time; no fixed speedup is promised.
-
-Before preparing more data, the scheduler polls saved operations, cleans verified copies, and enforces the unfinished-batch cap. If local storage is tight, it waits for recorded ingestions and attempts guarded cleanup before pausing. Existing complete-day/source-byte limits, free-space reserve, prepared-mosaic cap and staging-byte cap remain in effect. A single oversized file is never silently allowed past the bucket cap.
-
-At the end, the app verifies the remaining tasks. Stop or a monitoring timeout retains pending files, task IDs and exact source checksums. Resume reconciles those tasks before deciding whether any work needs replay. Failed/uncertain ingestion is not proof of corrupt source data and is not successful completion. It remains visible for review and recovery. Statistics keeps the full requested period incomplete until every expected source has matching EE evidence.
-
-Cloud copies are checked/deleted during upload and between local batches. If ingestion finishes during a long local processing stage, deletion can wait until that stage/batch yields control. This mode does not promise instant bucket deletion, nor does it raise the staging cap or enable paid services. Local mosaics still require confirmed ingestion and matching provenance; no routine full pixel comparison is added.
-
-### Prepare one batch ahead on disk
-
-In Fully automatic mode, select **Prepare one batch ahead on disk during Cloud uploads** to upload each finished mosaic while the rest of the batch is being mosaicked or cleaned. The option defaults to off. Download and extraction run as batch stages. When a TIFF is ready, Lite checks its bytes, processing settings, extraction receipts and complete planned NASA source list. One Cloud publisher handles ready mosaics in order of availability and reserves space for each entire file before transfer.
-
-Ready TIFFs wait on local disk when a limit is reached. The configured staging cap (3 GiB by default) includes reserved and uploaded bytes. The streaming queue can reserve one extra TIFF beyond the configured EE slots, subject to the byte cap. Following verified ingestion, the publisher can remove the matching bucket generation and reuse the space. The next batch can prepare during these transfers. Network speed, local preparation and EE scheduling determine the actual gap between submissions.
-
-Statistics → Tiles and dates → Processing batches lists ingesting and verified mosaics separately from the local stage. Stop ends new admissions while active transfers settle. Resume checks recorded operations and completes outstanding local stages and cleanup, including when EE has already verified the full batch.
-
-When an individual NASA input fails to download or extract, its entire date/pass mosaic waits. Other complete mosaic groups in the same window can finish. Lite retries missing downloads once after the other windows. Statistics lists the affected originals under Files and lineage. A catalogue change or a conflicting source receipt requires review before publication.
-
-A temporary bucket transfer gets at least three attempts. Independent files continue, and a catch-up pass reuses the saved transfer session. A TIFF that cannot fit under the staging cap waits on disk. A matching Earth Engine ingestion receipt is still required for final mosaic cleanup.
-
-## Worker controls
-
-| Control | What it means | How to tune |
-|---|---|---|
-| Parallel downloads | Concurrent NASA file downloads inside a network batch | 30 is supported; begin with 8–16 and compare throughput/errors before raising it. |
-| NASA network batch size | Number of files handed to one download call | 50 files does not mean 50 simultaneous transfers. Keep this at least as large as the desired download concurrency when enough files are available. |
-| Extraction workers | Separate processes extracting independent originals | Four is supported; increase only with enough RAM, CPU and disk throughput. |
-| Mosaic workers | Separate processes building independent date/cycle/pass/grid mosaics | Four is supported when four groups are ready. One mosaic still uses one worker; a batch with only one group cannot use four. |
-| Concurrent Cloud transfers | Files being sent to the bucket at once; 1–16 | Try 4, then 8. Use 16 only if measured throughput improves without retries, RAM/disk pressure or exceeding the selected staging budget. |
-| Maximum active EE ingestions | Outstanding ingestions admitted by the app | Independent of transfers; keep the current setting until measured server behavior supports increasing it. The server may queue admitted tasks. |
-| Maximum unfinished ingestion batches | Batches allowed to remain unfinished across local preparation | Two is a conservative starting point; additional batches retain more work and require more storage. |
-
-More workers divide shared bandwidth and resources; they do not multiply them. Available files, groups and byte limits can reduce actual concurrency below a selected ceiling. Download, extraction and mosaicking remain staged within one local batch, so their worker counts are not all active simultaneously. Lossless mosaic compression uses one codec thread per worker to avoid nested compression oversubscription.
-
-Change worker/overlap settings between runs, then Resume. These are scheduling settings, not scientific settings, so they do not trigger reprocessing of valid receipts. Keep project records and all unverified data. Do not replace application files underneath a running job.
-
-Validation includes deterministic two-batch scheduling, pending/failed task recovery, interruption/Resume, Statistics, guarded cleanup and concurrent-transfer tests. Network transports are simulated in regression tests; those tests establish behavior, not real-world speed or Cloud billing. Measure throughput on the intended machine before adopting high worker counts for continental production.
-</pre>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWOTFlow | Batches and workers</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#172b3a;--brand:#086a72;--line:#c8dee1;--panel:#eff7f7}
+@media(prefers-color-scheme:dark){:root{--paper:#0a1c2b;--ink:#e0eaf0;--brand:#72e0d3;--line:#345164;--panel:#102d40}}
+body{margin:0 auto;padding:0 24px 4rem;max-width:54rem;font:16px/1.6 system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+nav{display:flex;align-items:center;gap:1.2em;flex-wrap:wrap;background:#091d30;margin:0 -24px 2em;padding:1em 24px}
+nav strong{font-size:1.15em;color:#ffeeca;margin-right:auto}
+nav a{color:#70e1d4}nav [aria-current]{color:#fff;text-decoration:none}
+a{color:var(--brand);text-underline-offset:.18em}
+h1,h2,h3{line-height:1.22;text-wrap:balance;scroll-margin-top:1rem}
+h2{font-size:1.35rem;margin-top:2em;padding-top:1em;border-top:1px solid var(--line)}
+li+li{margin-top:.45em}
+pre,code,th{background:var(--panel)}pre{padding:1em;white-space:pre-wrap}code{border-radius:4px;padding:.1em .2em}
+table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.95em}th,td{min-width:8rem;border:1px solid var(--line);padding:.55em;text-align:left;vertical-align:top}
+@media print{body{font-size:11pt;padding:0}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<nav aria-label="SWOTFlow guides"><strong>SWOTFlow</strong><a href="lite-setup.html">Setup and workflow</a><a href="cloud-upload-setup.html">Google Cloud setup</a><a href="batch-overlap.html" aria-current="page">Batches and workers</a></nav>
+<main>
+<h1 id="batch-overlap-and-worker-tuning">Batch overlap and worker tuning</h1>
+<h2 id="optional-controls-in-v0200">Optional controls in v0.20.0</h2>
+<p>For a run that already keeps Earth Engine supplied, leave the three new controls off. Existing download, transfer, ingestion, disk and staging limits continue to apply. None of these options changes the selected NASA files or the membership of a mosaic.</p>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>When it helps</th>
+<th>Cost or limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Process → Adaptive NASA downloads</strong></td>
+<td>Downloads compete with uploads on a slow connection. Requires Fully automatic, one batch ahead and verified group processing.</td>
+<td>When the upload backlog grows, NASA requests can shrink to a quarter of the configured thread count, with at least one file. This can delay preparation on fast connections.</td>
+</tr>
+<tr>
+<td><strong>Process → Retry held extraction and mosaic groups once after other batches</strong></td>
+<td>A local read or mosaic failure names specific planned files. The worker revisits the affected window after ordinary work, using the existing plan and reusable receipts.</td>
+<td>Adds one bounded attempt per affected window. An unreadable input may fail again. A persistent failure remains visible in the recovery queue.</td>
+</tr>
+<tr>
+<td><strong>Cloud → Count other projects’ objects toward the automatic staging cap</strong></td>
+<td>Separate runs use a common bucket. A listing adds other live objects to this project's own byte reservations, counting a matching generation once.</td>
+<td>Needs permission to list objects. Requests can cost money and take time. A worker can reuse a listing for up to 30 seconds. Competing computers can upload between checks.</td>
+</tr>
+</tbody>
+</table>
+<p>With adaptive downloads, the target queue size is the smaller of the concurrent Cloud transfer and active EE ingestion limits. When no TIFF is waiting, the downloader prioritizes up to that many small complete groups, then returns to chronological order. At twice the target it narrows subsequent NASA requests. When the backlog falls to half the target, ordinary request sizes resume. The one-writer limit during early cleanup still applies.</p>
+<p>For a combined staging budget across two computers, divide the available capacity between the projects and allow for other objects and manual uploads. Each controller has its own queue. The shared bucket option cannot reserve space atomically across machines. It never removes another project's objects.</p>
+<h2 id="reading-the-verification-results">Reading the verification results</h2>
+<p>The saved NASA plan supplies the expected preferred filenames and checksums. Each mosaic requires its complete group, including any inputs with no usable water elevation. A valid input can be covered by a better-quality observation where files overlap. A count of valid sources does not tell you how many pixels each source contributed.</p>
+<p>SWOTFlow checks the EE revision, source digest, TIFF digest, submitted properties and acquisition times. It compares both band grids with the saved local CRS, dimensions and six affine transform coefficients. Older projects can use the existing mosaic ledger. This catches a displaced grid but cannot detect shifts inside an unchanged grid or certify pixel values. A mismatch retains the affected copies for review. Do not start a second upload to resolve a discrepancy.</p>
+<p><strong>Statistics → Project integrity</strong> uses saved evidence and shows the inventory timestamp. A confirmed ingestion can still have outstanding bucket cleanup. Use <strong>Cloud → Sync EE / clean verified copies</strong> to refresh the evidence and retry eligible deletions with cleanup enabled. <strong>Compare collections…</strong> separately reads the full metadata for two collections. Images without a usable source digest are counted as excluded. A match indicates the same recorded inputs, and a matching TIFF digest gives additional evidence about the submitted bytes.</p>
+<h2 id="download-during-zone-cleanup">Download during zone cleanup</h2>
+<p>In <strong>Process</strong>, select automatic upload, <strong>Prepare one batch ahead on disk during Cloud uploads</strong>, verified group processing and intermediate cleanup. For zone/hemisphere grouping, <strong>Download next zone batch during verified cleanup (one writer)</strong> optionally starts the next untouched window's ordinary NASA download while the previous window removes verified intermediate files. It starts disabled. Half-month, calendar-month and longer windows use the same rule.</p>
+<p>Early transfer prioritizes complete date/pass groups that fit within eight originals and 256 MiB. Other groups keep their place in the saved catalogue. Each early download must fit above the configured free-space reserve. Raising the reserve leaves less room for preparation.</p>
+<p>Select <strong>Also prepare and upload complete groups during cleanup</strong> to let the next batch use GDAL and the existing uploader while the previous batch removes its raw and extracted files. This starts disabled. Lite checks that the two source lists are disjoint, the previous batch has verified its mosaics, and the next batch has sufficient estimated working space. It uses one early download writer and one local processing worker while cleanup is active. The usual worker settings resume after cleanup. If a batch cannot overlap safely it follows the normal sequence.</p>
+<p>Each mosaic still needs the entire planned source group. The uploader applies the project's Cloud staging and ingestion limits. Statistics records pending local cleanup separately from confirmed EE source coverage. After interruption, Start / Resume uses the existing stage receipts to finish pending cleanup. A cleanup warning retains the affected files for inspection and retry.</p>
+<p>Disk contention depends on file size and other activity. Compare total elapsed time across similar windows on your own drive. The Statistics setting reports whether the option is available and selected. The download stage history includes the head start in seconds and the count and bytes of new files already verified when ordinary processing took over. This interval can overlap the preceding cleanup. Actual downloaded files and verified EE coverage still come from the normal receipts.</p>
+<p>The <strong>Preparation window</strong> controls how dates are packed for one selected UTM zone/hemisphere. <strong>Calendar month</strong> starts a fresh window each month. <strong>Calendar year</strong> starts one each year. Lite can split either window at the target mosaic count or source size, keeping a single acquisition day together. NASA catalogue searches can span a year even when processing is monthly.</p>
+<p><strong>Extract and mosaic verified groups while NASA downloads continue</strong> starts enabled for both processing modes. Each mosaic needs all preferred sources for its date, cycle, pass and grid. Lite verifies the saved catalogue selection, checks the source bytes and can send complete groups to the existing extraction and mosaic workers while the next network transfer runs. A missing input holds its own group. Resume reuses verified mosaics, including those finished before a stop.</p>
+<p>In <strong>Process</strong>, select <strong>Fully automatic</strong> and optionally enable <strong>Prepare the next batch while EE ingests the previous one</strong>. The same controls apply to tile and zone/hemisphere grouping. The unfinished-batch limit appears when overlap is enabled. Existing projects default to sequential behavior. Manual preparation ignores this option.</p>
+<p>With ingestion overlap alone, Lite starts preparing the next batch after it finishes Cloud transfers and saves the previous batch’s ingestion task IDs. To prepare locally during those transfers, enable the additional one-batch option below.</p>
+<p><strong>Maximum unfinished ingestion batches</strong> defaults to 2 (range 1–8). This is separate from <strong>Maximum active EE ingestions</strong> and <strong>Concurrent Cloud transfers</strong>. The uploader may need to wait for earlier ingestions within a large batch to respect the EE limit. The benefit therefore depends on batch size, available work and ingestion time; no fixed speedup is promised.</p>
+<p>Before preparing more data, the scheduler polls saved operations, cleans verified copies, and enforces the unfinished-batch cap. If local storage is tight, it waits for recorded ingestions and attempts guarded cleanup before pausing. Existing complete-day/source-byte limits, free-space reserve, prepared-mosaic cap and staging-byte cap remain in effect. A single oversized file is never silently allowed past the bucket cap.</p>
+<p>At the end, the app verifies the remaining tasks. Stop or a monitoring timeout retains pending files, task IDs and exact source checksums. Resume reconciles those tasks before deciding whether any work needs replay. Failed/uncertain ingestion is not proof of corrupt source data and is not successful completion. It remains visible for review and recovery. Statistics keeps the full requested period incomplete until every expected source has matching EE evidence.</p>
+<p>Cloud copies are checked/deleted during upload and between local batches. If ingestion finishes during a long local processing stage, deletion can wait until that stage/batch yields control. This mode does not promise instant bucket deletion, nor does it raise the staging cap or enable paid services. Local mosaics still require confirmed ingestion and matching provenance; no routine full pixel comparison is added.</p>
+<h3 id="prepare-one-batch-ahead-on-disk">Prepare one batch ahead on disk</h3>
+<p>In Fully automatic mode, select <strong>Prepare one batch ahead on disk during Cloud uploads</strong> to send each finished mosaic while other groups are processing or being cleaned. The option defaults to off. For example, with monthly batches the app can be publishing September while October prepares locally. When a TIFF is ready, Lite checks its bytes, processing settings, extraction receipts and complete planned NASA source list. One Cloud publisher handles ready mosaics and reserves space for each entire file before transfer.</p>
+<p>Ready TIFFs wait on local disk when a limit is reached. The configured staging cap (3 GiB by default) includes reserved and uploaded bytes. The streaming queue can reserve one extra TIFF beyond the configured EE slots, subject to the byte cap. Following verified ingestion, the publisher can remove the matching bucket generation and reuse the space. The next batch can prepare during these transfers. Network speed, local preparation and EE scheduling determine the actual gap between submissions.</p>
+<p>Statistics → Tiles and dates → Processing batches lists ingesting and verified mosaics separately from the local stage. Stop ends new admissions while active transfers settle. Resume checks recorded operations and completes outstanding local stages and cleanup, including when EE has already verified the full batch.</p>
+<p>When an individual NASA input fails to download or extract, its entire date/pass mosaic waits. Other complete mosaic groups in the same window can finish. Lite retries missing downloads once after the other windows. Statistics lists the affected originals under Files and lineage. A catalogue change or a conflicting source receipt requires review before publication.</p>
+<p>A temporary bucket transfer gets at least three initial attempts. Each later batch publisher can retry one eligible interrupted transfer from an earlier batch, using the same ingestion request ID and any reusable transfer session. Repeated interruptions introduce a 5–60 minute backoff. The final catch-up pass handles outstanding work. Files with active or uncertain EE submissions go through reconciliation. A TIFF that cannot fit under the staging cap waits on disk. A matching Earth Engine ingestion receipt is still required for final mosaic cleanup.</p>
+<h2 id="worker-controls">Worker controls</h2>
+<p>If EE returns a temporary error during a submission with a saved request ID, Lite reconciles the asset and retries that same request. After the initial attempts, the next publisher can try again while other files use the remaining slots. The unresolved request still reserves one ingestion slot and its staged bytes. An ambiguous legacy submission without a proven request ID needs review. Verification and cleanup require the matching EE asset.</p>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>What it means</th>
+<th>How to tune</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parallel downloads</td>
+<td>Concurrent NASA file downloads inside a network batch</td>
+<td>30 is supported; begin with 8–16 and compare throughput/errors before raising it.</td>
+</tr>
+<tr>
+<td>NASA network batch size</td>
+<td>Number of files handed to one download call</td>
+<td>50 files does not mean 50 simultaneous transfers. Keep this at least as large as the desired download concurrency when enough files are available.</td>
+</tr>
+<tr>
+<td>Extraction workers</td>
+<td>Separate processes extracting independent originals</td>
+<td>Four is supported; increase only with enough RAM, CPU and disk throughput.</td>
+</tr>
+<tr>
+<td>Mosaic workers</td>
+<td>Separate processes building independent date/cycle/pass/grid mosaics</td>
+<td>Four is supported when four groups are ready. One mosaic still uses one worker; a batch with only one group cannot use four.</td>
+</tr>
+<tr>
+<td>Concurrent Cloud transfers</td>
+<td>Files being sent to the bucket at once; 1–16</td>
+<td>Try 4, then 8. Use 16 only if measured throughput improves without retries, RAM/disk pressure or exceeding the selected staging budget.</td>
+</tr>
+<tr>
+<td>Maximum active EE ingestions</td>
+<td>Outstanding ingestions admitted by the app</td>
+<td>Independent of transfers; keep the current setting until measured server behavior supports increasing it. The server may queue admitted tasks.</td>
+</tr>
+<tr>
+<td>Maximum unfinished ingestion batches</td>
+<td>Batches allowed to remain unfinished across local preparation</td>
+<td>Two is a conservative starting point; additional batches retain more work and require more storage.</td>
+</tr>
+</tbody>
+</table>
+<p>The workers share bandwidth, CPU and disk. Downloads can overlap extraction or mosaic workers when group processing is enabled. Extraction and mosaicking use successive stages for each group of ready files. Lossless mosaic compression uses one codec thread per worker.</p>
+<p>Change worker/overlap settings between runs, then Resume. These are scheduling settings, not scientific settings, so they do not trigger reprocessing of valid receipts. Keep project records and all unverified data. Do not replace application files underneath a running job.</p>
+<p>Validation includes deterministic two-batch scheduling, pending/failed task recovery, interruption/Resume, Statistics, guarded cleanup and concurrent-transfer tests. Network transports are simulated in regression tests; those tests establish behavior, not real-world speed or Cloud billing. Measure throughput on the intended machine before adopting high worker counts for continental production.</p>
+</main>
+</body>
+</html>

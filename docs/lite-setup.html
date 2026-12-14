@@ -1,176 +1,192 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>SWOTFlow Lite v0.14.3 setup</title><style>body{font:16px/1.65 system-ui;max-width:1000px;margin:32px auto;padding:0 24px;color:#163047}pre{white-space:pre-wrap;font:inherit}a{color:#12608a}</style><h1>SWOTFlow Lite v0.14.3</h1><p><a href="cloud-upload-setup.html">Google Cloud setup</a> · <a href="batch-overlap.html">Batch overlap and worker tuning</a> · <a href="mosaic-compression.md">Mosaic compression</a></p><pre># SWOTFlow Lite v0.14.3 — setup and workflow
-
-## Updating the application
-
-When Lite is idle, click **Check for updates…** at the top right. Review the published version, choose **Install**, then **Restart Lite** now or reopen it later. Reopen the same project and select **Start / Resume** when you want processing to continue.
-
-For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
-
-The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your Windows user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.
-
-### Recover staging after an interrupted automatic run
-
-In Cloud, keep **Remove verified Cloud staging copies** and **On interruption, release safely recoverable automatic uploads for local retry** selected. If processing ends with an error, Lite checks outstanding transfers and follows known EE operations up to the configured monitoring deadline. **Stop after current stage** ends the wait. Lite retains staging for ambiguous submissions and for files without a verified local copy.
-
-Statistics → Cloud records the affected asset, release time and state. **LOCAL_RETRY** means the bucket copy is absent and the verified local mosaic is waiting for transfer. On **Start / Resume**, Lite checks EE again and applies the staging cap to any new transfer. After a power loss, open the same project and resume when connected. This safeguard works on the computer running Lite.
-
-## First installation
-
-Use a separate application folder and a separate data project. Run Setup_SWOTFlow_Lite.ps1 in PowerShell, then Start_SWOTFlow_Lite.cmd. The launcher console is also used for memory-only NASA sign-in. Select your GDAL environment&#x27;s Python executable in Project. Do not delete your project databases/logs when cleaning raster files.
-
-The application supports **64-bit Python 3.11 and 3.12**, including **3.12.10**. Tkinter and venv must be available in that Python installation. Setup preserves an existing supported app environment. On a fresh installation it checks `py -3.12`, then `py -3.11`, then `python` on PATH. It prints the version and executable selected.
-
-From the extracted Lite application folder, run:
-
-```powershell
-.\Setup_SWOTFlow_Lite.ps1
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWOTFlow | Setup and workflow</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#172b3a;--brand:#086a72;--line:#c8dee1;--panel:#eff7f7}
+@media(prefers-color-scheme:dark){:root{--paper:#0a1c2b;--ink:#e0eaf0;--brand:#72e0d3;--line:#345164;--panel:#102d40}}
+body{margin:0 auto;padding:0 24px 4rem;max-width:54rem;font:16px/1.6 system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+nav{display:flex;align-items:center;gap:1.2em;flex-wrap:wrap;background:#091d30;margin:0 -24px 2em;padding:1em 24px}
+nav strong{font-size:1.15em;color:#ffeeca;margin-right:auto}
+nav a{color:#70e1d4}nav [aria-current]{color:#fff;text-decoration:none}
+a{color:var(--brand);text-underline-offset:.18em}
+h1,h2,h3{line-height:1.22;text-wrap:balance;scroll-margin-top:1rem}
+h2{font-size:1.35rem;margin-top:2em;padding-top:1em;border-top:1px solid var(--line)}
+li+li{margin-top:.45em}
+pre,code,th{background:var(--panel)}pre{padding:1em;white-space:pre-wrap}code{border-radius:4px;padding:.1em .2em}
+table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.95em}th,td{min-width:8rem;border:1px solid var(--line);padding:.55em;text-align:left;vertical-align:top}
+@media print{body{font-size:11pt;padding:0}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<nav aria-label="SWOTFlow guides"><strong>SWOTFlow</strong><a href="lite-setup.html" aria-current="page">Setup and workflow</a><a href="cloud-upload-setup.html">Google Cloud setup</a><a href="batch-overlap.html">Batches and workers</a></nav>
+<main>
+<h1 id="swotflow-setup-and-workflow">SWOTFlow setup and workflow</h1>
+<p>SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher and existing project folders still use the Lite name.</p>
+<p><a href="#first-installation">First installation</a> · <a href="#project-and-plan">First project</a> · <a href="#statistics-and-recovery">Statistics and recovery</a> · <a href="project-transfer.md">Move a project</a></p>
+<h2 id="updating-the-application">Updating the application</h2>
+<p>If a run is active, let it finish or choose <strong>Stop after current stage</strong> and wait for the worker to stop. Use <strong>Check for updates… → Install → Restart Lite</strong> when the application is idle.</p>
+<p>Choose <strong>Home → Open project</strong>, select the existing data folder’s <code>project.yaml</code> and choose <strong>Process → Start / Resume</strong>. A v0.19.2 project can use its saved plan in v0.20.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.</p>
+<p>For versions before v0.14.0, close Lite, run the <strong>Enable_Lite_Updates.pyz</strong> file supplied with the release, and select the folder containing <strong>Start_SWOTFlow_Lite.cmd</strong>. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.</p>
+<p>The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your Windows user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.</p>
+<h3 id="recover-staging-after-an-interrupted-automatic-run">Recover staging after an interrupted automatic run</h3>
+<p>In Cloud, keep <strong>Remove verified Cloud staging copies</strong> and <strong>On interruption, release safely recoverable automatic uploads for local retry</strong> selected. If processing ends with an error, Lite checks outstanding transfers and follows known EE operations up to the configured monitoring deadline. <strong>Stop after current stage</strong> ends the wait. Lite retains staging for ambiguous submissions and for files without a verified local copy.</p>
+<p>Statistics → Cloud records the affected asset, release time and state. <strong>LOCAL_RETRY</strong> means the bucket copy is absent and the verified local mosaic is waiting for transfer. On <strong>Start / Resume</strong>, Lite checks EE again and applies the staging cap to any new transfer. After a power loss, open the same project and resume when connected. This safeguard works on the computer running Lite.</p>
+<h2 id="first-installation">First installation</h2>
+<p>Download the <strong>Source code (zip)</strong> from the <a href="https://github.com/iameztoy/SWOTFlow-Lite/releases/latest">latest release</a> and extract it to an application folder. Keep your data project in a separate folder so it survives application updates.</p>
+<p>The application supports <strong>64-bit Python 3.11 and 3.12</strong>, including <strong>3.12.10</strong>. Tkinter and venv must be available in that Python installation. Setup preserves an existing supported app environment. On a fresh installation it checks <code>py -3.12</code>, then <code>py -3.11</code>, then <code>python</code> on PATH. It prints the version and executable selected.</p>
+<p>Open PowerShell in the folder containing the setup script. Run the first command once and use the second to launch SWOTFlow.</p>
+<pre><code class="language-powershell">.\Setup_SWOTFlow_Lite.ps1
 .\Start_SWOTFlow_Lite.cmd
-```
-
-If several Python installations exist, or the Windows launcher does not find yours, specify your actual executable path:
-
-```powershell
-.\Setup_SWOTFlow_Lite.ps1 -PythonPath &#x27;C:\path\to\Python312\python.exe&#x27;
-```
-
-Use `-CheckOnly` with either setup command to check without installing dependencies. Setup does not silently replace an existing `.venv` with a different interpreter. To switch interpreters, close Lite, extract the release into a fresh application folder, and run setup there; keep the external data project and its history. Do not copy `.venv` between computers. Follow your organisation&#x27;s software and PowerShell execution policies.
-
-**GDAL is separate:** Python 3.12 runs the interface, NASA catalogue/download and Cloud upload components. Extraction and mosaicking use the GDAL Python executable selected in Project; an existing validated GDAL environment on Python 3.11 can stay on 3.11. Do not point the GDAL field at a plain Python 3.12 installation without GDAL and the NetCDF driver. Setup does not alter that processing environment.
-
-For project registration, billing and a private staging bucket, follow [the Google Cloud setup guide](cloud-upload-setup.md).
-
-### Sign in with a Google user account
-
-1. Open your Lite data project. In **Cloud**, enter the Google Cloud project ID, bucket name and destination EE ImageCollection ID.
-2. Click **Sign in with Google**. In the browser on this same computer, choose your authorized Google account and complete consent. The browser returns to a temporary localhost address. Return to Lite and wait for its confirmation. You can cancel with **Stop after current stage** in Process, or retry after the ten-minute sign-in timeout.
-3. Click **Check Cloud access**. This checks the configured bucket permissions and reads the destination image collection. The check submits no ingestion. Your account still needs permission to create Earth Engine assets there.
-4. Use **Start / Resume** for automatic processing, **Upload ready local mosaics** for finished local outputs, or the manual batch controls for TIFFs uploaded through Cloud Console. Reopen the same data project to resume.
-
-Google signs you in on its own website and asks you to grant Lite access to Cloud and Earth Engine. When you approve, the browser sends a one-time authorization code to Lite on the same computer. Lite exchanges it for tokens and uses short-lived access tokens for both services. On Windows the refresh credential is encrypted for your OS user and stored outside the data project. The app can renew access during long runs. To withdraw consent, use your Google Account’s third-party connections page.
-
-Sign in on each computer that runs Lite. Existing projects keep their source history, pending task IDs, Statistics and cleanup records. If you previously used the CLI or a service account, choose a Google user with access to the same bucket and collection, then use Resume. A previously shared service-account key can be disabled or deleted in IAM if no other tool uses it.
-
-New automatic TIFF uploads use the official Python Storage client’s `Blob.upload_from_filename()`. Lite records resumable sessions, verifies ownership, size and checksums, and removes the staged object generation after verifying the Earth Engine asset when cleanup is enabled.
-
-Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization&#x27;s approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Earth Engine receives the same metadata manifest for both upload routes.
-
-Choose an existing empty/pilot EE ImageCollection first. The app does not automatically create collections or modify bucket retention policies. A billing alert is not a hard spending cap. US multi-region replication and other location-dependent charges may apply even when objects are deleted quickly.
-
-Use a **new empty collection for a new Lite project**. To extend an existing collection with more tiles or dates, reopen its original project and retain its databases/logs. Use automatic and manual upload routes within that same project. Separate projects sharing one collection do not share source history: an untracked asset may contain duplicate acquisitions, so the cleanup guard retains local mosaics until that history is resolved. Do not bypass the guard or delete production assets to clear it.
-
-## Project and plan
-
-1. New project: choose a separate data folder; all downloaded, extracted, mosaic, log and history paths are created under it.
-2. In **Project**, select UTM tiles, the acquisition date range and GDAL Python. In **Cloud**, enter the Google Cloud project ID (for example, `hardy-tenure-383607`), the bare bucket name (`swot_hr100m`) and your EE ImageCollection ID. Use the comma-separated tile field, **Select on map…**, or check multiple continents and **Add checked continents**. **Use only checked continents** explicitly replaces the list. Leave **Mosaic grouping** at **Tile by tile (default)**, or choose the native zone/hemisphere option before the first plan.
-3. **Process** shows the grouping selected in Project. Choose **Mosaic compression** and your processing mode. Expand **Show performance, storage and cleanup settings** to set complete-mosaic/source-byte batch targets, the disk reserve, cleanup and the prepared-mosaic limit. Download network batches are a separate setting.
-   Fully automatic mode offers ingestion overlap and a separate, default-off option to prepare one batch ahead locally during Cloud uploads. Reopen your existing project.yaml and use Start / Resume to apply this scheduling preference. Keep the unfinished-batch limit at 2 initially. Cloud transfers accept 1–16 workers; the independent ingestion and staging limits still apply. See [batch overlap and worker tuning](batch-overlap.md).
-4. Authenticate NASA in the launch console. Credentials are not saved by Lite.
-5. Catalogue / plan queries both official NASA catalogues and records every candidate and preferred-version selection. Review the expected batches. Refresh the plan when extending dates/tiles or reconciling publication changes.
-6. To continue directly after planning, check **Start / Resume automatically after a successful catalogue plan** before clicking **Catalogue / plan**. This is off by default and saved per project. A successful, nonempty plan starts the selected processing mode. A failed plan or a stop request during planning prevents the handoff. Reopening a project requires a new click on Catalogue / plan or Start / Resume.
-7. Start / Resume reuses recorded work. Stop after current stage retains checkpoints; sudden shutdown also retains completed receipts. Changing workers/cleanup is supported on Resume; source/scientific/destination changes are not silently accepted.
-
-## Reading run progress
-
-The bar above the log stays visible across tabs. During catalogue planning it counts completed grid/year searches. On Start / Resume it switches to mosaics in batches that reached the selected endpoint. For local preparation this includes prepared and EE-verified batches. For automatic processing it counts batches with confirmed EE source coverage. A submitted task can therefore remain pending after the local stage finishes. The stage line shows the active batch, grid and operation. A smaller bar appears for stages that provide a numeric counter.
-
-Elapsed time covers the current operation. The remaining-time estimate covers the phase shown and updates at completion checkpoints. Processing needs a newly started batch to reach its endpoint before the first estimate. Previously finished batches count towards progress without contributing to the timing sample. During the first batch, after a pause, or with unknown Cloud work, elapsed time and the stage are usually the most useful indicators. Batch sizes and EE queue times can vary. Statistics provides the detailed source and verification records.
-
-## Selecting your tiles
-
-The map opens from Project and works offline. Click a tile to toggle it; use the wheel or Zoom buttons, right-drag to pan, and Fit selection to frame the chosen grids. Country boundaries/names and tile labels can be toggled. Labels appear as you zoom in. **Add zone** selects all available latitude-band tiles in a numbered UTM zone, with North, South or Both hemispheres. Latitude-band letters are not hemisphere suffixes: for example, UTM36S is a northern tile.
-
-Select several continent checkboxes before adding them. Overlapping presets are deduplicated. The checkboxes choose which presets to add; the tile field/map shows the actual selection, which can then be adjusted manually. Apply selection commits map edits to the field; Cancel discards them. Save settings persists the list. Open/New resets the preset checkboxes without changing the saved tile list.
-
-The map is a longitude/latitude reference view, covering the UTM range from 80°S to 84°N. Country boundaries are low-resolution Natural Earth references, not authoritative administrative limits. Blue indicates selected scope only. A preset includes intersecting grid cells and may include areas without NASA acquisitions. Refresh **Catalogue / plan** after changing scope. Existing project history is retained, and active workers keep their original frozen settings. Selection does not change extraction, mosaicking, metadata, cleanup or Statistics rules.
-
-## Optional native zone/hemisphere mosaics
-
-In **Project → Mosaic grouping**, choose **Original projection / group UTM latitude bands by hemisphere** before running Catalogue / plan. All selected latitude-band tiles in the same numbered zone and hemisphere are collected together. A group/year is processed in bounded batches; a complete UTC start-date is never split to meet a size target. Different cycles and passes stay separate. Northern and southern inputs never share an output, and different UTM zones never share an output. No resampling or reprojection is added.
-
-For example, selected UTM36N, UTM36P and UTM36Q inputs can produce one `UTM36N` mosaic for a date/cycle/pass; UTM36L and UTM36M can produce a separate `UTM36S` mosaic. This reuses the full application&#x27;s naming convention. In an **output**, N/S indicates hemisphere; in an **original source filename**, the final letter is a latitude band (source UTM36S is north of the equator). Cloud metadata records the grouping mode and original source tiles; full filenames, versions, checksums and acquisition intervals stay in project history.
-
-Grouping uses your selected area only. To request a complete zone, select all its bands using **Select on map → Add zone → North, South or Both**. NASA catalogue checks establish which preferred inputs are available. A complete catalogue/file set does not promise gap-free satellite coverage or valid data in every pixel.
-
-Grouped mosaics work with both transfer routes. Extraction completes for all members before mosaicking, and extracted cleanup requires complete date/pass source membership. Raw cleanup retains its verified-extraction check; local mosaic cleanup still requires confirmed EE ingestion and matching provenance. Resume reuses the same local checkpoint when switching from Prepare locally to Fully automatic. Failed or incomplete outputs are retained. Larger grouped days may exceed the storage limit: increase it explicitly or choose a smaller area before planning; the app will not silently split that day.
-
-Statistics retains the original tile/year/source counts and shows planned mosaic count, tile-by-tile count and the difference in asset count. One grouped asset may contribute to several tiles; it is one asset, not several uploads. Each tile must still satisfy its full requested date range before it is finished.
-
-Choose grouping before the first plan. Existing planned projects retain their mode. New dates/unrelated groups can be added with a refreshed plan, but adding a band or changed source that alters an already-started mosaic is blocked. Such a change needs a reviewed replacement in a separate project/collection; this release does not silently overwrite or rebuild earlier grouped assets. The old plan and assets are kept intact.
-
-## Zone processing in the Process tab
-
-Keep **Project** as the single source of area/date selection. Combine Europe and Africa, or choose individual bands manually. Select **Original projection / group UTM latitude bands by hemisphere** in Project before the first plan. Saving a plan locks its grouping. An existing tile-by-tile project must not be switched after planning: start a separate project/collection for that change.
-
-The **Zone processing** section appears in **Process** when the project uses zone/hemisphere grouping. The table previews the selected bands and group order. Statistics shows saved batches and verified progress. Both groupings share the same Authenticate NASA, Catalogue / plan, Start / Resume and Stop controls. Overlap is available in Fully automatic mode. Switching to local preparation keeps the overlap preference for your next automatic run.
-
-The queue takes the first selected numbered zone, finishes the entire requested period for one selected hemisphere, finishes its other selected hemisphere if present, then moves to the next numbered zone. It gathers all selected latitude bands in a group before producing its mosaics. Northern and southern outputs remain separate; grouping does not implicitly add omitted bands or fill genuine NASA nodata.
-
-Choose a processing window:
-
-- **Adaptive (existing size limits)** preserves the previous batching behavior and remains the default.
-- **Half-month (1–15 / 16–end)** prevents a new batch from crossing a calendar half-month boundary. The second half can contain 16 days.
-- **Calendar month** prevents a new batch from crossing a month boundary.
-- **Calendar half-year** uses January–June and July–December. **Calendar year** ends at 31 December. Only the selected dates are processed.
-
-Choose **Fully automatic upload and Earth Engine ingestion** to upload each ready batch. With one-batch lookahead enabled, each verified mosaic can upload during local processing. Rebuild the catalogue plan after changing the window. Started batches keep their checkpoints.
-
-These are maximum preparation windows, not temporal aggregation. Each UTC acquisition-start date/cycle/pass still creates its own native 100 m mosaic, with paired elevation/quality and the existing version priority. Source-byte and mosaic-count limits can produce smaller batches inside any window. A complete date is never split merely to satisfy a size target. If even one whole day exceeds the source limit or estimated disk headroom, processing pauses explicitly; no incomplete mosaic is silently accepted.
-
-For Africa and Europe, begin with half-month windows plus the existing byte/count limits, then adjust from actual disk use. A fixed month alone cannot guarantee a small disk footprint. Catalogue planning can inspect a whole group/year without downloading those rasters; only the next processing batch is downloaded. In Prepare locally, finished mosaics accumulate until imported and verified. In automatic mode, a verified batch can be cleaned before the next batch. Do not remove unuploaded mosaics to make space.
-
-After changing a window or batch limits, run **Catalogue / plan zones** to apply them to unstarted work. Existing started, interrupted and completed batch IDs, scopes and checkpoints are retained; this may leave some earlier batches larger than the newly selected window. **Start / Resume zones** alone uses the saved queue. New NASA membership inside an already-started window requires explicit replacement review; the old plan remains intact if that check fails.
-
-**Statistics → Tiles and dates → Zone / hemisphere coverage** summarizes each group over the entire requested period. **Processing batches** gives queue order, dates, window, preferred inputs and expected mosaics. Original tile/year counts, full filenames, version choices, checksums and source-to-mosaic lineage remain available. Local-ready is separate from verified EE completion. One grouped mosaic is counted once, even though it represents several original tiles.
-
-## Fully automatic route
-
-The app completes a bounded local batch, then transfers mosaics to the bucket. It starts EE ingestion for completed files while other files transfer, verifies the EE metadata and source revision, and removes exact owned staging copies. With local mosaic cleanup enabled, it removes the corresponding TIFFs and sidecars before proceeding. Failed copies remain recorded and protected. Another batch cannot start if retained files or estimated processing headroom exceed the configured disk limits.
-
-New projects start with a 3 GiB automatic staging cap unless you have set a personal default. Change it in Cloud. Process controls the separate local source batch size.
-
-Start with two Cloud transfers and two EE ingestions. You can configure 1 to 16 concurrent Cloud transfers. Throughput depends on your connection. The staging cap includes tracked reservations and failed retained copies. The app must be running for its verification/deletion work; already submitted EE tasks can continue while the computer is off. On return, Sync EE and Resume catch up.
-
-## Manual browser upload route
-
-1. Select Prepare locally and run the local batches. Local-ready is not EE-complete. Prepared-mosaic backpressure will pause further processing before files accumulate indefinitely.
-2. Cloud → Prepare manual batch. The JSON plan is saved under the project&#x27;s 00_logs/manual_batches folder. It lists exact filenames, expected sizes/checksums, source folder, asset IDs and metadata. The UI prints the exact bucket folder.
-3. In Cloud Console, open that bucket and exact folder; use Upload files to select only the listed TIFFs from 03_mosaics. Do not rename them. Do not overwrite prior batches. Keep the project records on the controller; TIFFs alone are insufficient to reconstruct every original processing revision.
-4. Select the plan and Import / Resume bucket batch. This can run while more browser uploads arrive. Unavailable files remain waiting. Existing completed uploads are matched by bytes/checksum, not names alone.
-5. Import makes a generation-checked **server-side copy** into an app-owned revision path. This avoids an overwrite of the browser source changing the bytes EE ingests. No raster is uploaded again from your computer. It temporarily creates two billed copies and a copy request; default automatic transfer avoids this extra copy.
-6. EE ingestion uses the same metadata manifest as automatic upload. Only after verification are the owned copy and exact manual original generation deleted. Replaced/unlisted files are retained. Local mosaic cleanup remains separately selected and uses the same evidence as automatic mode.
-7. Use Sync EE / clean verified copies to catch up, including earlier manual batches. Import status JSON files are reports, not additional batch plans.
-
-Browser uploads cannot be constrained by the app&#x27;s staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid Google browser sign-in on the controller; personal resumable secrets are not part of project exports.
-
-## Statistics and recovery
-
-Open **Statistics** and choose a category with the first menu and a table with the second. **Tiles and dates → Finished and pending tiles** shows each selected tile across the entire saved project period. **Entire period by tile/year** shows what remains in each year. **Status map / plots** displays the same full-period status with reference boundaries and historical upload counts.
-
-The other categories restore detailed engine accounting: exact download/extraction filenames, source-to-mosaic lineage, processing versions, mosaic membership/exclusions, uploaded assets and pending/errors, run/update history, disk/cleanup totals, and recorded local and Cloud cleanup timestamps. A saved running checkpoint is not proof that a worker is still running. Manual original and app-owned bucket copies are listed separately. Consolidation information is read-only and only appears if this installation has a replacement register; Lite does not run consolidations.
-
-**NASA history → All catalogue searches** includes completed and interrupted searches. Select a row and click **Load NASA search** for its filenames, selected/excluded versions and download events. The NASA-versus-EE version view compares that saved search with retained EE lineage using the existing version priority; it is not a new NASA query or a spatial-gap measurement. Refresh **Catalogue / plan** to obtain newer NASA observations.
-
-In **Runs and updates**, choose **Update summary** and select the initial plan or a subsequent update. **Update NASA files** and **Update mosaics** keep the selected update. Tick **Pending only** to see outstanding files or mosaics. Added dates compare the two requested time ranges, including days without acquisitions. A newly added tile covers the full requested period. A newly discovered preferred filename on an earlier date is also included. Counts show each addition&#x27;s latest recorded outcome. A retry or an identical catalogue refresh adds no new files. Processed means included in a mosaic with recorded source evidence. Pending means still in the current plan and awaiting verified EE coverage. Check the inventory timestamp for freshness. Historical reports use archived plans and retained catalogue order; an unavailable baseline cannot establish an update&#x27;s additions.
-
-Tables support row filtering, vertical/horizontal scrolling, pages of 200 rows and full selected-row metadata. **Export all tables** writes JSON and CSVs for all loaded tables; **Export displayed table** exports every row in that table, not just the visible page or filtered subset. NASA candidate/event/version tables refer to the selected loaded search; all original searches remain in the project database.
-
-Statistics refreshes on opening the project/tab and periodically while a workflow is active and Statistics is visible. Refresh reads local records in a separate thread and performs no remote transfer or deletion. A read error leaves the workflow running and is displayed for retry. Large histories may take longer to read; the small retained pilot needed about 0.1 seconds per refresh, not a continent-scale performance estimate.
-
-A complete first year never makes later years complete. Every requested yearly catalogue window must be accounted for, with all preferred sources verified against matching provenance and a current, conflict-free EE inventory. Empty completed searches are marked no available acquisitions; missing searches require a new plan. A stale inventory (older than the existing 24-hour validity period) withholds a finished tile label without erasing historical counts. Extending the scope clears the old tile completion claim until Catalogue / plan is refreshed. A newer inventory that no longer contains an asset cannot count its old VERIFIED queue row as current coverage.
-
-Local raw/extracted/mosaic files may disappear after safe cleanup while cumulative processing counts and filenames remain in history. Disk presence, source counts, processing-stage records and mosaic asset counts are different units. The map does not certify pixel coverage or the absence of source nodata. **Cloud → Sync EE / clean verified copies** refreshes remote evidence and runs the existing guarded cleanup; it is distinct from the read-only Statistics refresh.
-
-Project source counts remain visible if another asset in the collection has unknown lineage. Statistics reports those unresolved collection assets separately and withholds collection completeness; **Sync EE** refreshes the inventory. This does not mean the project&#x27;s already verified uploads failed.
-
-On an error, retain the project and both pending raster copies. Read the stage log or manual batch status. Retry/Resume uses stable request IDs and already completed stages. Repeated upload failure does not prove source corruption. Source changes, stale/mismatched provenance or changed object generations require review rather than blind overwrite/deletion.
-
-Local source/metadata verification is not a guarantee of pixel-level scientific correctness across the continent. The test report documents the small sample checked. Periodic independent source/EE checks remain useful.
-
-## Costs
-
-Use Billing → Reports, filter to the project and Cloud Storage, group by SKU. Costs typically arrive within a day but can take longer. Disabling soft delete affects future deletions; previously deleted copies keep their prior expiry. The app tracks bytes/states, not a guaranteed final invoice. Inspect the pilot bill before terabyte-scale work.
-
-## Lossless mosaic compression
-
-Choose **Mosaic compression** at the top of **Process**. New projects use ZSTD; existing projects keep their saved setting (older projects without it remain uncompressed). DEFLATE is also available. All three options preserve values, quality codes, masks and native grids. The choice applies to newly created mosaics in both prepare-only and fully automatic workflows. Resume reuses already verified mosaics; it does not recompress or reupload them. See [compression details](mosaic-compression.md).
-</pre></html>
+</code></pre>
+<p>If several Python installations exist, or the Windows launcher does not find yours, specify your actual executable path.</p>
+<pre><code class="language-powershell">.\Setup_SWOTFlow_Lite.ps1 -PythonPath 'C:\path\to\Python312\python.exe'
+</code></pre>
+<p>Use <code>-CheckOnly</code> with either setup command to check without installing dependencies. Setup does not silently replace an existing <code>.venv</code> with a different interpreter. To switch interpreters, close Lite, extract the release into a fresh application folder, and run setup there; keep the external data project and its history. Do not copy <code>.venv</code> between computers. Follow your organisation's software and PowerShell execution policies.</p>
+<p>Extraction and mosaicking use the <strong>GDAL Python executable</strong> you choose in <strong>Project</strong>. It needs GDAL with the NetCDF driver. Its Python version can differ from the version used for the interface. Setup leaves this processing environment unchanged.</p>
+<p>For project registration, billing and a private staging bucket, follow <a href="cloud-upload-setup.html">the Google Cloud setup guide</a>.</p>
+<h3 id="sign-in-with-a-google-user-account">Sign in with a Google user account</h3>
+<ol>
+<li>Open your Lite data project. In <strong>Cloud</strong>, enter the Google Cloud project ID, bucket name and destination EE ImageCollection ID.</li>
+<li>Click <strong>Sign in with Google</strong>. In the browser on this same computer, choose your authorized Google account and complete consent. The browser returns to a temporary localhost address. Return to Lite and wait for its confirmation. You can cancel with <strong>Stop after current stage</strong> in Process, or retry after the ten-minute sign-in timeout.</li>
+<li>Click <strong>Check Cloud access</strong>. This checks the configured bucket permissions and reads the destination image collection. The check submits no ingestion. Your account still needs permission to create Earth Engine assets there.</li>
+<li>Use <strong>Start / Resume</strong> for automatic processing, <strong>Upload ready local mosaics</strong> for finished local outputs, or the manual batch controls for TIFFs uploaded through Cloud Console. Reopen the same data project to resume.</li>
+</ol>
+<p>Google signs you in on its own website and asks you to grant Lite access to Cloud and Earth Engine. When you approve, the browser sends a one-time authorization code to Lite on the same computer. Lite exchanges it for tokens and uses short-lived access tokens for both services. On Windows the refresh credential is encrypted for your OS user and stored outside the data project. The app can renew access during long runs. To withdraw consent, use your Google Account’s third-party connections page.</p>
+<p>Sign in on each computer that runs Lite. Existing projects keep their source history, pending task IDs, Statistics and cleanup records. If you previously used the CLI or a service account, choose a Google user with access to the same bucket and collection, then use Resume. A previously shared service-account key can be disabled or deleted in IAM if no other tool uses it.</p>
+<p>New automatic TIFF uploads use the official Python Storage client’s <code>Blob.upload_from_filename()</code>. Lite records resumable sessions, verifies ownership, size and checksums, and removes the staged object generation after verifying the Earth Engine asset when cleanup is enabled.</p>
+<p>Your organization must allow the Google consent page, its local callback and Python HTTPS access to Google Cloud Storage and Earth Engine. Use your organization's approved proxy and account permissions. If Google blocks consent, use the displayed Google error when contacting IT. Earth Engine receives the same metadata manifest for both upload routes.</p>
+<p>Choose an existing empty/pilot EE ImageCollection first. The app does not automatically create collections or modify bucket retention policies. A billing alert is not a hard spending cap. US multi-region replication and other location-dependent charges may apply even when objects are deleted quickly.</p>
+<p>Use a <strong>new empty collection for a new Lite project</strong>. To extend an existing collection with more tiles or dates, reopen its original project and retain its databases/logs. Use automatic and manual upload routes within that same project. Separate projects sharing one collection do not share source history: an untracked asset may contain duplicate acquisitions, so the cleanup guard retains local mosaics until that history is resolved. Do not bypass the guard or delete production assets to clear it.</p>
+<h2 id="project-and-plan">Project and plan</h2>
+<ol>
+<li>Choose <strong>Home → New project</strong> and select a data folder outside the application. This folder will hold the rasters, logs and project history.</li>
+<li>In <strong>Project</strong>, choose the <a href="#selecting-your-tiles">tiles</a>, first and last acquisition dates and GDAL Python executable. Both dates are included. Keep <strong>Tile by tile</strong> or choose <a href="#optional-native-zonehemisphere-mosaics">zone and hemisphere grouping</a> before the first plan.</li>
+<li>For Earth Engine uploads, <a href="cloud-upload-setup.html">configure Cloud</a> before planning. Use your Google Cloud project ID, the bare bucket name and the full destination ImageCollection ID. Choose a new empty collection for a new project.</li>
+<li>In <strong>Process</strong>, choose <strong>Mosaic compression</strong> and the processing mode. Use <strong>Prepare locally for manual bucket upload</strong> to make GeoTIFFs on disk, or <strong>Fully automatic upload and Earth Engine ingestion</strong> to publish them as well. Choose <strong>Project → Save settings</strong>.</li>
+<li>Choose <strong>Process → Authenticate NASA</strong> and enter your Earthdata Login details.</li>
+<li>Choose <strong>Catalogue / plan</strong>. Review the preferred NASA files, expected mosaics and batches. To skip the review on a later run, select <strong>Start / Resume automatically after a successful catalogue plan</strong> before planning. It starts only after a successful, nonempty plan.</li>
+<li>Choose <strong>Start / Resume</strong>. Use <strong>Stop after current stage</strong> to pause and wait for the worker to stop. Reopening the same project lets you resume from its saved work.</li>
+</ol>
+<p>The plan records candidates from both NASA catalogues and the processing version selected for each acquisition. Run <strong>Catalogue / plan</strong> again when you extend the area or dates, or want to check for newer publications. Changing the worker count or cleanup settings alone does not require a new plan.</p>
+<h3 id="sign-in-and-reconnect">Sign in and reconnect</h3>
+<p>The NASA sign-in normally lasts for this app session. For unattended restarts, select <strong>Remember this NASA sign-in on this PC</strong>. Windows protects the credentials for your Windows account and stores them outside the project. Set this up separately on each computer. <strong>Forget saved NASA sign-in</strong> removes the saved copy while allowing the active session to finish.</p>
+<p>SWOTFlow can reconnect after a temporary outage. <strong>Process</strong> shows the next attempt and <strong>Stop after current stage</strong> ends the wait. If NASA rejects a password, use <strong>Authenticate NASA</strong> again. If Google rejects a saved authorization, use <strong>Cloud → Sign in with Google</strong>. Verified originals and existing mosaics remain available to Resume. An incomplete group waits for recovery while other complete groups can proceed.</p>
+<h2 id="reading-run-progress">Reading run progress</h2>
+<p>The bar above the log stays visible across tabs. During catalogue planning it counts completed grid/year searches. On Start / Resume it switches to mosaics in batches that reached the selected endpoint. For local preparation this includes prepared and EE-verified batches. For automatic processing it counts batches with confirmed EE source coverage. A submitted task can therefore remain pending after the local stage finishes. The stage line shows the active batch, grid and operation. A smaller bar appears for stages that provide a numeric counter.</p>
+<p>Elapsed time covers the current operation. The remaining-time estimate covers the phase shown and updates at completion checkpoints. Processing needs a newly started batch to reach its endpoint before the first estimate. Previously finished batches count towards progress without contributing to the timing sample. During the first batch, after a pause, or with unknown Cloud work, elapsed time and the stage are usually the most useful indicators. Batch sizes and EE queue times can vary. Statistics provides the detailed source and verification records.</p>
+<h2 id="selecting-your-tiles">Selecting your tiles</h2>
+<p>The map opens from Project and works offline. Click a tile to toggle it; use the wheel or Zoom buttons, right-drag to pan, and Fit selection to frame the chosen grids. Country boundaries/names and tile labels can be toggled. Labels appear as you zoom in. <strong>Add zone</strong> selects all available latitude-band tiles in a numbered UTM zone, with North, South or Both hemispheres. Latitude-band letters are not hemisphere suffixes: for example, UTM36S is a northern tile.</p>
+<p>Select several continent checkboxes before adding them. Overlapping presets are deduplicated. The checkboxes choose which presets to add; the tile field/map shows the actual selection, which can then be adjusted manually. Apply selection commits map edits to the field; Cancel discards them. Save settings persists the list. Open/New resets the preset checkboxes without changing the saved tile list.</p>
+<p>The map is a longitude/latitude reference view, covering the UTM range from 80°S to 84°N. Country boundaries are low-resolution Natural Earth references, not authoritative administrative limits. Blue indicates selected scope only. A preset includes intersecting grid cells and may include areas without NASA acquisitions. Refresh <strong>Catalogue / plan</strong> after changing scope. Existing project history is retained, and active workers keep their original frozen settings. Selection does not change extraction, mosaicking, metadata, cleanup or Statistics rules.</p>
+<h2 id="optional-native-zonehemisphere-mosaics">Optional native zone/hemisphere mosaics</h2>
+<p>In <strong>Project → Mosaic grouping</strong>, choose <strong>Original projection / group UTM latitude bands by hemisphere</strong> before running Catalogue / plan. All selected latitude-band tiles in the same numbered zone and hemisphere are collected together. A group/year is processed in bounded batches; a complete UTC start-date is never split to meet a size target. Different cycles and passes stay separate. Northern and southern inputs never share an output, and different UTM zones never share an output. No resampling or reprojection is added.</p>
+<p>For example, selected UTM36N, UTM36P and UTM36Q inputs can produce one <code>UTM36N</code> mosaic for a date/cycle/pass; UTM36L and UTM36M can produce a separate <code>UTM36S</code> mosaic. This reuses the full application's naming convention. In an <strong>output</strong>, N/S indicates hemisphere; in an <strong>original source filename</strong>, the final letter is a latitude band (source UTM36S is north of the equator). Cloud metadata records the grouping mode and original source tiles; full filenames, versions, checksums and acquisition intervals stay in project history.</p>
+<p>Grouping uses your selected area only. To request a complete zone, select all its bands using <strong>Select on map → Add zone → North, South or Both</strong>. NASA catalogue checks establish which preferred inputs are available. A complete catalogue/file set does not promise gap-free satellite coverage or valid data in every pixel.</p>
+<p>Grouped mosaics work with both transfer routes. Extraction completes for all members before mosaicking, and extracted cleanup requires complete date/pass source membership. Raw cleanup retains its verified-extraction check; local mosaic cleanup still requires confirmed EE ingestion and matching provenance. Resume reuses the same local checkpoint when switching from Prepare locally to Fully automatic. Failed or incomplete outputs are retained. Larger grouped days may exceed the storage limit: increase it explicitly or choose a smaller area before planning; the app will not silently split that day.</p>
+<p>Statistics retains the original tile/year/source counts and shows planned mosaic count, tile-by-tile count and the difference in asset count. One grouped asset may contribute to several tiles; it is one asset, not several uploads. Each tile must still satisfy its full requested date range before it is finished.</p>
+<p>Choose grouping before the first plan. Existing planned projects retain their mode. New dates/unrelated groups can be added with a refreshed plan, but adding a band or changed source that alters an already-started mosaic is blocked. Such a change needs a reviewed replacement in a separate project/collection; this release does not silently overwrite or rebuild earlier grouped assets. The old plan and assets are kept intact.</p>
+<h2 id="reading-a-mosaic-filename">Reading a mosaic filename</h2>
+<p>For example, an Earth Engine image name ending in <code>_MIN-PIC0-02_MAX-PGD0-01_n3</code> tells you two things.</p>
+<ul>
+<li><code>MIN</code> and <code>MAX</code> give the lowest and highest processing versions among the NASA inputs. They match when all files share a version. Use <code>swot_processing_min</code> and <code>swot_processing_max</code> to filter these values in Earth Engine.</li>
+<li><code>n3</code> means three source files each contained at least one usable elevation and quality pair. A valid input counts even if a better observation covers it everywhere in the overlap. In Earth Engine, <code>swot_valid_source_count</code> holds this count and <code>swot_source_count</code> includes all inputs, even empty ones.</li>
+</ul>
+<p>In overlaps, SWOTFlow selects the lowest quality code and keeps the elevation from that same observation. The mosaic stays on the native 100 m UTM grid. Statistics retains the source filenames and processing versions. An older mosaic without a measured valid count shows a blank value.</p>
+<h2 id="zone-processing-in-the-process-tab">Zone processing in the Process tab</h2>
+<p>Keep <strong>Project</strong> as the single source of area/date selection. Combine Europe and Africa, or choose individual bands manually. Select <strong>Original projection / group UTM latitude bands by hemisphere</strong> in Project before the first plan. Saving a plan locks its grouping. An existing tile-by-tile project must not be switched after planning: start a separate project/collection for that change.</p>
+<p>The <strong>Zone processing</strong> section appears in <strong>Process</strong> when the project uses zone/hemisphere grouping. The table previews the selected bands and group order. Statistics shows saved batches and verified progress. Both groupings share the same Authenticate NASA, Catalogue / plan, Start / Resume and Stop controls. Overlap is available in Fully automatic mode. Switching to local preparation keeps the overlap preference for your next automatic run.</p>
+<p>The queue takes the first selected numbered zone, finishes the entire requested period for one selected hemisphere, finishes its other selected hemisphere if present, then moves to the next numbered zone. It gathers all selected latitude bands in a group before producing its mosaics. Northern and southern outputs remain separate; grouping does not implicitly add omitted bands or fill genuine NASA nodata.</p>
+<p>Choose a processing window:</p>
+<ul>
+<li><strong>Adaptive (existing size limits)</strong> preserves the previous batching behavior and remains the default.</li>
+<li><strong>Half-month (1–15 / 16–end)</strong> prevents a new batch from crossing a calendar half-month boundary. The second half can contain 16 days.</li>
+<li><strong>Calendar month</strong> prevents a new batch from crossing a month boundary.</li>
+<li><strong>Calendar half-year</strong> uses January–June and July–December. <strong>Calendar year</strong> ends at 31 December. Only the selected dates are processed.</li>
+</ul>
+<p>Choose <strong>Fully automatic upload and Earth Engine ingestion</strong> to upload each ready batch. With one-batch lookahead enabled, each verified mosaic can upload during local processing. Rebuild the catalogue plan after changing the window. Started batches keep their checkpoints.</p>
+<p>These are maximum preparation windows, not temporal aggregation. Each UTC acquisition-start date/cycle/pass still creates its own native 100 m mosaic, with paired elevation/quality and the existing version priority. Source-byte and mosaic-count limits can produce smaller batches inside any window. A complete date is never split merely to satisfy a size target. If even one whole day exceeds the source limit or estimated disk headroom, processing pauses explicitly; no incomplete mosaic is silently accepted.</p>
+<p>For Africa and Europe, begin with half-month windows plus the existing byte/count limits, then adjust from actual disk use. A fixed month alone cannot guarantee a small disk footprint. Catalogue planning can inspect a whole group/year without downloading those rasters; only the next processing batch is downloaded. In Prepare locally, finished mosaics accumulate until imported and verified. In automatic mode, a verified batch can be cleaned before the next batch. Do not remove unuploaded mosaics to make space.</p>
+<p>After changing a window or batch limits, run <strong>Catalogue / plan</strong> to apply them to unstarted work. Existing started, interrupted and completed batch IDs, scopes and checkpoints are retained; this may leave some earlier batches larger than the newly selected window. <strong>Start / Resume</strong> alone uses the saved queue. New NASA membership inside an already-started window requires explicit replacement review; the old plan remains intact if that check fails.</p>
+<p><strong>Statistics → Tiles and dates → Zone / hemisphere coverage</strong> summarizes each group over the entire requested period. <strong>Processing batches</strong> gives queue order, dates, window, preferred inputs and expected mosaics. Original tile/year counts, full filenames, version choices, checksums and source-to-mosaic lineage remain available. Local-ready is separate from verified EE completion. One grouped mosaic is counted once, even though it represents several original tiles.</p>
+<h2 id="storage-and-cleanup">Storage and cleanup</h2>
+<p>Open <strong>Process → Show performance, storage and cleanup settings</strong>. New projects start with these targets unless you have saved different defaults.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>What it controls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mosaics per batch</td>
+<td>50</td>
+<td>Target number of outputs to prepare together</td>
+</tr>
+<tr>
+<td>Source data per batch</td>
+<td>2 GiB</td>
+<td>Original NASA files in a processing batch</td>
+</tr>
+<tr>
+<td>Retained local mosaics</td>
+<td>20 GiB</td>
+<td>When to pause preparation and make space</td>
+</tr>
+<tr>
+<td>Minimum free disk reserve</td>
+<td>10 GiB</td>
+<td>Space to keep free on the processing drive</td>
+</tr>
+<tr>
+<td>Automatic staging cap in <strong>Cloud</strong></td>
+<td>3 GiB</td>
+<td>Space reserved for uploads and tracked bucket copies</td>
+</tr>
+</tbody>
+</table>
+<p>A batch keeps complete acquisition days together. An oversized day may require more space than the target. Leave room for extracted files as well as downloaded originals. The NASA network batch size controls a separate download queue.</p>
+<ul>
+<li><strong>Clean downloaded and extracted files after verified processing</strong> allows removal of originals after verified extraction and of extracted files after verified mosaicking.</li>
+<li><strong>Clean local mosaics after verified EE ingestion and matching provenance</strong> requires matching file and source records. Pending and failed local mosaics stay available for recovery.</li>
+<li><strong>Cloud → Remove verified Cloud staging copies</strong> controls the temporary bucket copies separately. See <a href="#recover-staging-after-an-interrupted-automatic-run">interrupted transfer recovery</a>.</li>
+</ul>
+<h2 id="fully-automatic-route">Fully automatic route</h2>
+<p>Choose <strong>Fully automatic upload and Earth Engine ingestion</strong> in <strong>Process</strong>. By default, SWOTFlow prepares a local batch before uploading it. To send each verified mosaic while other groups are processing, select <a href="batch-overlap.html#prepare-one-batch-ahead-on-disk">Prepare one batch ahead on disk during Cloud uploads</a>.</p>
+<p>Earth Engine can ingest a staged TIFF while other files transfer. Keep SWOTFlow open for verification and cleanup. Tasks already submitted can continue when the app is closed. Reopen the project and use <strong>Cloud → Sync EE / clean verified copies</strong> to check them, then <strong>Process → Start / Resume</strong> to continue.</p>
+<p>Start with two Cloud transfers and two EE ingestions. You can configure 1 to 16 concurrent Cloud transfers. Transfer speed depends on your connection. The staging cap includes reservations and retained failed copies. See <a href="batch-overlap.html#worker-controls">worker settings</a>.</p>
+<h2 id="manual-browser-upload-route">Manual browser upload route</h2>
+<ol>
+<li>Select Prepare locally and run the local batches. Local-ready is not EE-complete. Prepared-mosaic backpressure will pause further processing before files accumulate indefinitely.</li>
+<li>Cloud → Prepare manual batch. The JSON plan is saved under the project's 00_logs/manual_batches folder. It lists exact filenames, expected sizes/checksums, source folder, asset IDs and metadata. The UI prints the exact bucket folder.</li>
+<li>In Cloud Console, open that bucket and exact folder; use Upload files to select only the listed TIFFs from 03_mosaics. Do not rename them. Do not overwrite prior batches. Keep the project records on the controller; TIFFs alone are insufficient to reconstruct every original processing revision.</li>
+<li>Select the plan and Import / Resume bucket batch. This can run while more browser uploads arrive. Unavailable files remain waiting. Existing completed uploads are matched by bytes/checksum, not names alone.</li>
+<li>Import makes a generation-checked <strong>server-side copy</strong> into an app-owned revision path. This avoids an overwrite of the browser source changing the bytes EE ingests. No raster is uploaded again from your computer. It temporarily creates two billed copies and a copy request; default automatic transfer avoids this extra copy.</li>
+<li>EE ingestion uses the same metadata manifest as automatic upload. Only after verification are the owned copy and exact manual original generation deleted. Replaced/unlisted files are retained. Local mosaic cleanup remains separately selected and uses the same evidence as automatic mode.</li>
+<li>Use Sync EE / clean verified copies to catch up, including earlier manual batches. Import status JSON files are reports, not additional batch plans.</li>
+</ol>
+<p>Browser uploads cannot be constrained by the app's staging cap. Upload manageable batches and leave the controller running so objects are ingested/deleted promptly. Do not run two controllers on the same project. Moving between computers requires the project folder/history and a valid Google browser sign-in on the controller; personal resumable secrets are not part of project exports.</p>
+<h2 id="statistics-and-recovery">Statistics and recovery</h2>
+<p><strong>Project integrity</strong> compares planned sources and mosaics with the latest saved Earth Engine inventory. Review pending cleanup, duplicate source memberships and the recovery queue here. <strong>Compare collections…</strong> reads two Earth Engine inventories on request and compares their source lists by checksum without modifying either collection. <a href="batch-overlap.html#reading-the-verification-results">How to read verification results</a></p>
+<p>Open <strong>Statistics</strong> and choose a category with the first menu and a table with the second. <strong>Tiles and dates → Finished and pending tiles</strong> shows each selected tile across the entire saved project period. <strong>Entire period by tile/year</strong> shows what remains in each year. <strong>Status map / plots</strong> displays the same full-period status with reference boundaries and historical upload counts.</p>
+<p>The other categories restore detailed engine accounting: exact download/extraction filenames, source-to-mosaic lineage, processing versions, mosaic membership/exclusions, uploaded assets and pending/errors, run/update history, disk/cleanup totals, and recorded local and Cloud cleanup timestamps. A saved running checkpoint is not proof that a worker is still running. Manual original and app-owned bucket copies are listed separately. Consolidation information is read-only and only appears if this installation has a replacement register; Lite does not run consolidations.</p>
+<p><strong>NASA history → All catalogue searches</strong> includes completed and interrupted searches. Select a row and click <strong>Load NASA search</strong> for its filenames, selected/excluded versions and download events. The NASA-versus-EE version view compares that saved search with retained EE lineage using the existing version priority; it is not a new NASA query or a spatial-gap measurement. Refresh <strong>Catalogue / plan</strong> to obtain newer NASA observations.</p>
+<p>In <strong>Runs and updates</strong>, choose <strong>Update summary</strong> and select the initial plan or a subsequent update. <strong>Update NASA files</strong> and <strong>Update mosaics</strong> keep the selected update. Tick <strong>Pending only</strong> to see outstanding files or mosaics. Added dates compare the two requested time ranges, including days without acquisitions. A newly added tile covers the full requested period. A newly discovered preferred filename on an earlier date is also included. Counts show each addition's latest recorded outcome. A retry or an identical catalogue refresh adds no new files. Processed means included in a mosaic with recorded source evidence. Pending means still in the current plan and awaiting verified EE coverage. Check the inventory timestamp for freshness. Historical reports use archived plans and retained catalogue order; an unavailable baseline cannot establish an update's additions.</p>
+<p>Tables support row filtering, vertical/horizontal scrolling, pages of 200 rows and full selected-row metadata. <strong>Export all tables</strong> writes JSON and CSVs for all loaded tables; <strong>Export displayed table</strong> exports every row in that table, not just the visible page or filtered subset. NASA candidate/event/version tables refer to the selected loaded search; all original searches remain in the project database.</p>
+<p>Statistics refreshes on opening the project/tab and periodically while a workflow is active and Statistics is visible. Refresh reads local records in a separate thread and performs no remote transfer or deletion. A read error leaves the workflow running and is displayed for retry. Large histories may take longer to read; the small retained pilot needed about 0.1 seconds per refresh, not a continent-scale performance estimate.</p>
+<p>A complete first year never makes later years complete. Every requested yearly catalogue window must be accounted for, with all preferred sources verified against matching provenance and a current, conflict-free EE inventory. Empty completed searches are marked no available acquisitions; missing searches require a new plan. A stale inventory (older than the existing 24-hour validity period) withholds a finished tile label without erasing historical counts. Extending the scope clears the old tile completion claim until Catalogue / plan is refreshed. A newer inventory that no longer contains an asset cannot count its old VERIFIED queue row as current coverage.</p>
+<p>Local raw/extracted/mosaic files may disappear after safe cleanup while cumulative processing counts and filenames remain in history. Disk presence, source counts, processing-stage records and mosaic asset counts are different units. The map does not certify pixel coverage or the absence of source nodata. <strong>Cloud → Sync EE / clean verified copies</strong> refreshes remote evidence and runs the existing guarded cleanup; it is distinct from the read-only Statistics refresh.</p>
+<p>Project source counts remain visible if another asset in the collection has unknown lineage. Statistics reports those unresolved collection assets separately and withholds collection completeness; <strong>Sync EE</strong> refreshes the inventory. This does not mean the project's already verified uploads failed.</p>
+<p>On an error, retain the project and both pending raster copies. Read the stage log or manual batch status. Retry/Resume uses stable request IDs and already completed stages. Repeated upload failure does not prove source corruption. Source changes, stale/mismatched provenance or changed object generations require review rather than blind overwrite/deletion.</p>
+<p>Local source/metadata verification is not a guarantee of pixel-level scientific correctness across the continent. The test report documents the small sample checked. Periodic independent source/EE checks remain useful.</p>
+<h2 id="costs">Costs</h2>
+<p>Use Billing → Reports, filter to the project and Cloud Storage, group by SKU. Costs typically arrive within a day but can take longer. Disabling soft delete affects future deletions; previously deleted copies keep their prior expiry. The app tracks bytes/states, not a guaranteed final invoice. Inspect the pilot bill before terabyte-scale work.</p>
+<h2 id="lossless-mosaic-compression">Lossless mosaic compression</h2>
+<p>Choose <strong>Mosaic compression</strong> at the top of <strong>Process</strong>. New projects use ZSTD; existing projects keep their saved setting (older projects without it remain uncompressed). DEFLATE is also available. All three options preserve values, quality codes, masks and native grids. The choice applies to newly created mosaics in both prepare-only and fully automatic workflows. Resume reuses already verified mosaics; it does not recompress or reupload them. See <a href="mosaic-compression.md">compression details</a>.</p>
+</main>
+</body>
+</html>

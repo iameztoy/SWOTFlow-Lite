@@ -1,29 +1,53 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>SWOTFlow Lite v0.14.3 - Cloud Upload setup</title><style>body{font:17px/1.65 system-ui,sans-serif;max-width:960px;margin:45px auto;padding:0 24px;color:#172b3a;background:#fbfcfe}h1,h2{line-height:1.25;color:#164859}h2{margin-top:2.1em;border-top:1px solid #dce4e9;padding-top:1em}a{color:#096988}code{background:#edf2f6;padding:2px 5px;border-radius:4px;font-size:.9em}pre{background:#edf2f6;padding:18px;overflow:auto}pre code{padding:0}li{margin:.5em 0}@media print{body{font-size:11pt;margin:0}h2{break-after:avoid}pre{white-space:pre-wrap}}</style><body>
-<h1>SWOTFlow Lite v0.14.3 - Google Cloud Upload setup</h1>
-<p>This guide is for the first-time setup of the optional Cloud Upload route. You prepare mosaics locally as before. SWOTFlow stages each TIFF in your private Cloud Storage bucket, starts an ordinary Earth Engine image ingestion, verifies the resulting asset and its metadata, then optionally removes the staging copy. It does not create a cloud-backed external image or change the mosaic projection.</p>
-<p><strong>Validation status:</strong> the route has automated offline tests and a completed two-mosaic live pilot with serial file transfer. Concurrent file transfers have offline recovery/accounting tests; higher concurrency is not a measured throughput guarantee. Run a small pilot with your own settings before a continental upload. No paid resources or account changes are made simply by opening this tab.</p>
-<h2>1. Understand the three names</h2>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SWOTFlow | Google Cloud setup</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#172b3a;--brand:#086a72;--line:#c8dee1;--panel:#eff7f7}
+@media(prefers-color-scheme:dark){:root{--paper:#0a1c2b;--ink:#e0eaf0;--brand:#72e0d3;--line:#345164;--panel:#102d40}}
+body{margin:0 auto;padding:0 24px 4rem;max-width:54rem;font:16px/1.6 system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+nav{display:flex;align-items:center;gap:1.2em;flex-wrap:wrap;background:#091d30;margin:0 -24px 2em;padding:1em 24px}
+nav strong{font-size:1.15em;color:#ffeeca;margin-right:auto}
+nav a{color:#70e1d4}nav [aria-current]{color:#fff;text-decoration:none}
+a{color:var(--brand);text-underline-offset:.18em}
+h1,h2,h3{line-height:1.22;text-wrap:balance;scroll-margin-top:1rem}
+h2{font-size:1.35rem;margin-top:2em;padding-top:1em;border-top:1px solid var(--line)}
+li+li{margin-top:.45em}
+pre,code,th{background:var(--panel)}pre{padding:1em;white-space:pre-wrap}code{border-radius:4px;padding:.1em .2em}
+table{display:block;overflow-x:auto;border-collapse:collapse;font-size:.95em}th,td{min-width:8rem;border:1px solid var(--line);padding:.55em;text-align:left;vertical-align:top}
+@media print{body{font-size:11pt;padding:0}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<nav aria-label="SWOTFlow guides"><strong>SWOTFlow</strong><a href="lite-setup.html">Setup and workflow</a><a href="cloud-upload-setup.html" aria-current="page">Google Cloud setup</a><a href="batch-overlap.html">Batches and workers</a></nav>
+<main>
+<h1 id="publish-swotflow-mosaics-to-google-earth-engine">Publish SWOTFlow mosaics to Google Earth Engine</h1>
+<p>SWOTFlow stages GeoTIFFs in a private Google Cloud Storage bucket and imports them into an Earth Engine (EE) image collection. Once it verifies an image, it can remove its temporary bucket copy. The Earth Engine asset remains available.</p>
+<p>Start with a small area and a few dates. Check the images, cleanup and charges before running a larger job. To make local GeoTIFFs only, follow the <a href="lite-setup.html#project-and-plan">project guide</a>.</p>
+<h2 id="understand-the-three-names">1. Understand the three names</h2>
 <ul>
-<li><strong>Cloud project ID:</strong> the Google Cloud project used for API calls and billing, for example <code>my-swot-project</code>. It is not the project&#x27;s display name or number. Normally use the same project that owns your EE collection.</li>
+<li><strong>Cloud project ID:</strong> the Google Cloud project used for API calls and billing, for example <code>my-swot-project</code>. It is not the project's display name or number. Normally use the same project that owns your EE collection.</li>
 <li><strong>Bucket name:</strong> a globally unique storage container, for example <code>my-swot-project-staging-2026</code>. A bucket name contains no <code>gs://</code> prefix or folder path in the SWOTFlow form.</li>
 <li><strong>EE collection:</strong> the destination for completed images, such as <code>projects/my-swot-project/assets/SWOTFlow_cloud_pilot</code>. Bucket storage and EE assets are separate copies with separate quotas.</li>
 </ul>
-<p>A &quot;prefix&quot; is a folder-like part of an object name inside a bucket. Keep the suggested <code>swotflow-staging</code> prefix. SWOTFlow adds its own project owner and revision identifiers below it.</p>
-<h2>2. Select a project and set up billing</h2>
+<p>A &quot;prefix&quot; is a folder-like part of an object name inside a bucket. Keep the prefix suggested by SWOTFlow. SWOTFlow adds its own project owner and revision identifiers below it.</p>
+<h2 id="select-a-project-and-set-up-billing">2. Select a project and set up billing</h2>
 <ol>
 <li>Open <a href="https://console.cloud.google.com/">Google Cloud Console</a> with the Google account you use for Earth Engine.</li>
 <li>Use the project selector at the top. Select your existing EE project, or create a new project if your institution requires separation. Write down the <strong>project ID</strong>.</li>
 <li>Open <strong>Billing</strong>. If there is no account, choose the option to create a billing account, enter the requested country/business and payment details, and link it to the selected project. A personal self-service account normally needs a supported payment method, often a credit/debit card; available methods depend on your country. Your organisation may provide an existing billing account instead.</li>
-<li>Enter payment information only on Google&#x27;s website. SWOTFlow does not need, store or request your card details.</li>
+<li>Enter payment information only on Google's website. SWOTFlow does not need, store or request your card details.</li>
 </ol>
 <p><a href="https://docs.cloud.google.com/billing/docs/how-to/manage-billing-account">Billing account documentation</a> and <a href="https://docs.cloud.google.com/billing/docs/how-to/payment-methods">payment methods</a>.</p>
-<h2>3. Set a budget alert before testing</h2>
-<p>Open <strong>Billing &gt; Budgets &amp; alerts</strong>, create a small budget scoped to this project, and enable email notifications at thresholds such as 50%, 90% and 100%. Choose an amount you are comfortable monitoring. <strong>A budget alert is not a hard spending limit</strong>, and billing information can arrive later than usage. SWOTFlow&#x27;s staging limit controls its own queued bytes, not your total Google bill or other applications.</p>
-<p><a href="https://docs.cloud.google.com/billing/docs/how-to/budgets">Google&#x27;s budget instructions</a>.</p>
-<h2>4. Enable APIs and confirm Earth Engine access</h2>
+<h2 id="set-a-budget-alert-before-testing">3. Set a budget alert before testing</h2>
+<p>Open <strong>Billing &gt; Budgets &amp; alerts</strong>, create a small budget scoped to this project, and enable email notifications at thresholds such as 50%, 90% and 100%. Choose an amount you are comfortable monitoring. <strong>A budget alert is not a hard spending limit</strong>, and billing information can arrive later than usage. SWOTFlow's staging limit controls its own queued bytes, not your total Google bill or other applications.</p>
+<p><a href="https://docs.cloud.google.com/billing/docs/how-to/budgets">Google's budget instructions</a>.</p>
+<h2 id="enable-apis-and-confirm-earth-engine-access">4. Enable APIs and confirm Earth Engine access</h2>
 <p>In <strong>APIs &amp; Services &gt; Library</strong>, enable <strong>Cloud Storage API</strong> and <strong>Earth Engine API</strong> for your selected project if they are not already enabled. Confirm that the project is registered for Earth Engine and that the account can write to the intended collection. Retain your legitimate noncommercial registration if applicable; paying for Cloud Storage does not by itself require buying an EE commercial plan. Noncommercial eligibility and quotas still apply.</p>
 <p><a href="https://developers.google.com/earth-engine/guides/access">EE project registration</a> and <a href="https://developers.google.com/earth-engine/guides/noncommercial_tiers">noncommercial use</a>.</p>
-<h2>5. Create a dedicated temporary bucket</h2>
+<h2 id="create-a-dedicated-temporary-bucket">5. Create a dedicated temporary bucket</h2>
 <p>In the Console, open <strong>Cloud Storage &gt; Buckets &gt; Create</strong>. This bucket should contain only SWOTFlow staging copies.</p>
 <ul>
 <li>Choose a globally unique, non-sensitive name and note it.</li>
@@ -35,41 +59,70 @@
 </ul>
 <p>The Cloud check rejects incompatible storage/retention/lifecycle settings and warns about soft delete/versioning. It does not change these bucket settings for you.</p>
 <p><a href="https://docs.cloud.google.com/storage/docs/creating-buckets">Bucket creation</a>, <a href="https://docs.cloud.google.com/storage/docs/soft-delete">soft delete</a>, <a href="https://cloud.google.com/storage/pricing">storage pricing</a>.</p>
-<h2>6. Check permissions</h2>
+<h2 id="check-permissions">6. Check permissions</h2>
 <p>For a personally owned project, your account may already have the required permissions. For an institutional project, ask its administrator for scoped access:</p>
 <ul>
 <li>On the staging bucket: create, read and delete objects, plus <code>storage.buckets.get</code> so SWOTFlow can inspect bucket settings. One possible combination is <strong>Storage Object User</strong> plus <strong>Storage Legacy Bucket Reader</strong>, limited to this bucket. An administrator can instead use a custom role with only the required permissions.</li>
 <li>On the EE project: <strong>Earth Engine Resource Writer</strong> (<code>roles/earthengine.writer</code>) and <strong>Service Usage Consumer</strong> (<code>roles/serviceusage.serviceUsageConsumer</code>), or equivalent existing permissions. The target collection must allow this account to create images.</li>
 <li>Billing setup/API enablement may require separate administrator permissions; ordinary daily uploads do not need project-wide Owner access.</li>
 </ul>
-<p>Use the same account for Cloud and EE. Do not create or download a service-account key for this initial desktop setup. ChromeDriver is not used by the Cloud backend; your organisation&#x27;s proxy/network policies still apply.</p>
+<p>Use the same account for Cloud and EE. Do not create or download a service-account key for this initial desktop setup. ChromeDriver is not used by the Cloud backend; your organisation's proxy/network policies still apply.</p>
 <p><a href="https://developers.google.com/earth-engine/guides/access_control">EE access roles</a> and <a href="https://docs.cloud.google.com/storage/docs/access-control/iam-roles">Cloud Storage roles</a>.</p>
-<h2>7. Sign in on the computer that runs SWOTFlow</h2>
-<p>Open your Lite project and select <strong>Cloud → Sign in with Google</strong>. Choose the account with access to the staging bucket and destination image collection. Google obtains your consent and returns authorization to Lite on this computer. Select <strong>Check Cloud access</strong>. The app uses that identity for Storage and Earth Engine. No Google Cloud CLI installation or JSON key is needed. See the <a href="lite-setup.html">Lite setup guide</a>.</p>
-<h2>8. Prepare a small EE destination and configure SWOTFlow</h2>
-<p>Choose the collection before <strong>Catalogue / plan</strong>. For a newly created collection, leave <strong>Use numeric cycle and pass IDs</strong> off to keep three-digit text values such as <code>018</code>. If Earth Engine reports that the destination expects FLOAT64 for these properties, enable the option in <strong>Cloud</strong>, save settings in <strong>Project</strong>, and use <strong>Start / Resume</strong>. A confirmed failed task can reuse its verified local mosaic. To switch to a different collection after planning, create a separate Lite project in a new data folder.</p>
-<p>For the first live pilot, create an empty <strong>ImageCollection</strong> in the EE Assets panel, for example <code>SWOTFlow_cloud_pilot</code>. Copy its complete asset ID. Use a separate small pilot project with a few verified mosaics; keep your production destination unchanged.</p>
-<p>Open the Lite project containing your prepared mosaics and source history. In <strong>Cloud</strong>, enter the project ID, bucket and destination collection. Check the staging cap and enable <strong>Remove verified Cloud staging copies</strong> for automatic cleanup.</p>
-<p>Select <strong>Upload ready local mosaics</strong> for existing files, or <strong>Fully automatic</strong> and <strong>Start / Resume</strong> in Process. Earth Engine receives acquisition times, SWOT metadata and source/revision identifiers in the ingestion manifest.</p>
-<p><a href="https://developers.google.com/earth-engine/guides/image_manifest">Ordinary manifest ingestion</a>.</p>
-<h2>9. Review the pilot before scaling</h2>
-<p>Check the Cloud queue and Statistics. &quot;In bucket&quot; or &quot;INGESTING&quot; is not EE completion. An image becomes verified only after EE returns the expected asset, bands, times, metadata and provenance. Confirm a few images in the Code Editor/GIS at their native analysis scale, including elevation/quality masks. Metadata/byte provenance verification is not a full scientific source-to-asset pixel audit.</p>
+<h2 id="choose-the-destination-before-planning">7. Choose the destination before planning</h2>
+<p>Create an empty <strong>ImageCollection</strong> in the Earth Engine Assets panel, for example <code>SWOTFlow_cloud_pilot</code>. Copy its complete asset ID. Use a separate data project and collection for a pilot.</p>
+<ol>
+<li>In <strong>Cloud</strong>, enter the Google Cloud project ID, bucket name and full destination ImageCollection ID.</li>
+<li>Check the automatic staging cap and select <strong>Remove verified Cloud staging copies</strong> if you want to delete temporary objects after verification.</li>
+<li>For a new collection, leave <strong>Use numeric cycle and pass IDs</strong> off to keep three-digit text values such as <code>018</code>. Choose <strong>Project → Save settings</strong>.</li>
+</ol>
+<p>A saved plan fixes the destination. To upload to a different collection after planning, start a separate project in a new data folder. If Earth Engine reports that an existing collection expects FLOAT64 for cycle and pass IDs, enable the numeric option, save settings and use <strong>Start / Resume</strong>. A confirmed failed task can reuse its verified local mosaic.</p>
+<h2 id="sign-in-and-publish-a-small-batch">8. Sign in and publish a small batch</h2>
+<p>Select <strong>Cloud → Sign in with Google</strong> on the computer running SWOTFlow. Choose the account with access to the bucket and collection, approve the request and return to the app. Choose <strong>Check Cloud access</strong>. No Google Cloud CLI installation or JSON key is needed. <a href="lite-setup.html#sign-in-with-a-google-user-account">How Google sign-in works</a></p>
+<p>Choose the route that fits the files you have.</p>
+<table>
+<thead>
+<tr>
+<th>Starting point</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>New acquisitions</td>
+<td>Choose <strong>Fully automatic upload and Earth Engine ingestion</strong> in <strong>Process</strong>, then <a href="lite-setup.html#project-and-plan">plan and start the run</a>.</td>
+</tr>
+<tr>
+<td>Local TIFFs prepared by this project</td>
+<td>Choose <strong>Cloud → Upload ready local mosaics</strong>.</td>
+</tr>
+<tr>
+<td>TIFFs uploaded through Cloud Console using a manual batch plan</td>
+<td>Choose <strong>Cloud → Import / Resume bucket batch</strong> with the corresponding plan. <a href="lite-setup.html#manual-browser-upload-route">Manual upload instructions</a></td>
+</tr>
+</tbody>
+</table>
+<p>SWOTFlow includes the acquisition times, processing versions, source counts and provenance identifiers in the <a href="https://developers.google.com/earth-engine/guides/image_manifest">Earth Engine ingestion manifest</a>.</p>
+<h2 id="review-the-pilot-before-scaling">9. Review the pilot before scaling</h2>
+<p>Check the Cloud queue and <strong>Statistics → Project integrity</strong>. A file in the bucket or a task marked <strong>INGESTING</strong> still needs verification. SWOTFlow checks the expected Earth Engine asset, bands, times, metadata and source records. The native grid check uses band metadata without fetching the pixels. <a href="batch-overlap.html#reading-the-verification-results">Read the verification results</a></p>
 <p>Review <strong>Billing &gt; Reports</strong> for actual storage, operations and any regional data-transfer charges after they appear. Check whether deleted objects are soft-deleted or retained by versioning. Only then expand to a larger batch.</p>
 <p>Filter the report to your project and <strong>Cloud Storage</strong>, and group by <strong>SKU</strong> to distinguish storage, operations, replication and transfer. Usage costs are typically available within one day but can take longer than 24 hours; an empty report immediately after a test does not prove zero charges. Disabling soft delete affects future deletions only: already soft-deleted objects retain their original expiry. US multi-region replication charges are separate from storage duration. See <a href="https://docs.cloud.google.com/billing/docs/how-to/resolve-issues">billing reporting delays</a> and <a href="https://cloud.google.com/storage/pricing">Storage pricing</a>.</p>
-<h2>10. Run new tiles and date updates through Automation</h2>
-<p>Select the same <strong>Upload method</strong> in <strong>Automation</strong>, leave <strong>Include upload</strong> enabled, and use your existing preflight/Start/Resume procedure. Both ordinary and tile-by-tile yearly runs use this choice. NASA catalogue tracking, extraction, mosaicking, duplicate checks, history and date-window completeness remain shared.</p>
-<p>Download concurrency and batch size remain in the existing download controls; extraction and mosaic workers remain in their own tabs. The standard new-project workflow uses 10 download workers, batches of 50, four extraction workers and four mosaic workers. A batch of 50 is not 50 simultaneous downloads. Cloud transfer concurrency is used by both manual Cloud Upload and Automation, independently of those local controls.</p>
-<p>Choose <strong>Submit and continue</strong> if you want later workflow stages to continue after confirmed task submission. Pending local mosaics remain retained. Later EE sync/reconciliation promotes successful ingestions and cleans verified Cloud copies. For a final batch, use <strong>Sync EE / clean staging</strong> after EE completes; otherwise its final pending staging copies can remain billable while the app is closed.</p>
-<p>Local TIFF removal is independent: select <strong>Remove uploaded mosaics</strong> under the existing cleanup options if desired. Cloud copy removal does not imply local removal. Failed or unverified local mosaics remain available for recovery. A tile does not become complete merely because a file reached the bucket.</p>
-<h2>11. Resume after an interruption</h2>
-<p>Keep the project folder, especially <code>00_logs</code>, and reopen the same project. Select the same backend/bucket and Resume. The app retains resumable transfer information, object checksums/generations, exact ingestion request IDs, task names and provenance. A lost response is reconciled rather than treated as a successful upload or an excuse to overwrite an asset. An expired Cloud upload session may require retransferring that unfinished TIFF; completed matching objects are reused.</p>
-<p>Do not run Browser and Cloud workers simultaneously for this project. Unresolved submissions must be reconciled with their original backend before switching. A file lock prevents concurrent workers, including workers launched in separate app windows.</p>
-<p>On Windows, resumable session secrets are encrypted for your OS user under <code>%LOCALAPPDATA%/SWOTFlow/cloud-sessions/</code>, outside the project. On other supported systems they use a private user directory/file. Moving a project to another computer preserves its history but can require fresh authentication and retransmission of an unfinished object. Do not share session secrets.</p>
-<h2>12. What stays on disk and how charges are reduced</h2>
-<p>The project keeps <code>cloud_uploads.sqlite3</code> next to the existing upload report. It records transfer, ingestion and cleanup events without storing credentials. The existing project upload report/database and verification receipts remain the source for Resume, Statistics and local cleanup. Back up the project&#x27;s logs and databases after processing.</p>
-<p>The app deletes only the exact staged object generation it recorded and owns, after a fresh EE metadata/provenance check. It never deletes the EE asset. It does not list and purge unrelated bucket contents. Failed copies are retained and reported, and may consume storage until the problem is resolved. The staged-byte limit counts this project&#x27;s tracked copies/reservations, not unrelated projects, soft-deleted generations, taxes or data transfer.</p>
-<p>Storage cost is approximately the sum of each file&#x27;s GiB multiplied by its hours in storage and the regional hourly rate. Continuous per-file ingestion lowers residence time compared with staging the entire continent first. Standard storage has no minimum storage duration, but requests, retention features and location-dependent transfers can add costs. Use <a href="https://cloud.google.com/storage/pricing">current Google pricing</a> and the pilot bill rather than treating an estimate as a cap.</p>
-<h2>Troubleshooting</h2>
+<h2 id="extend-a-project-with-new-dates-or-tiles">10. Extend a project with new dates or tiles</h2>
+<ol>
+<li>Open the original project and keep its destination and grouping. In <strong>Project</strong>, extend the dates or select the additional tiles and choose <strong>Save settings</strong>.</li>
+<li>Choose <strong>Process → Catalogue / plan</strong>. Review the new acquisitions before starting. If the change would alter an existing grouped mosaic, follow the <a href="lite-setup.html#optional-native-zonehemisphere-mosaics">grouping guidance</a>.</li>
+<li>Choose <strong>Start / Resume</strong> to reuse verified work. Check <strong>Statistics → Runs and updates → Update summary</strong> for the files and mosaics added by this update.</li>
+</ol>
+<p>For shorter waits between uploads, review <a href="batch-overlap.html">batch overlap and worker settings</a>. Set the local processing limits in <strong>Process</strong> and the transfer, ingestion and staging limits in <strong>Cloud</strong>.</p>
+<h2 id="resume-after-an-interruption">11. Resume after an interruption</h2>
+<p>Keep the data folder, including its databases and <code>00_logs</code>. Open the same project on one computer. Use <strong>Cloud → Sync EE / clean verified copies</strong> to reconcile submitted tasks and review <strong>Statistics → Project integrity</strong>. Choose <strong>Process → Start / Resume</strong> to continue the run. For files staged through Cloud Console, use the saved plan with <strong>Cloud → Import / Resume bucket batch</strong>.</p>
+<p>SWOTFlow records object checksums, generations, ingestion request IDs and task names. It checks uncertain submissions before retrying. An expired session may require a new transfer of an unfinished TIFF. A verified local mosaic marked <strong>LOCAL_RETRY</strong> is waiting for that transfer. <a href="lite-setup.html#recover-staging-after-an-interrupted-automatic-run">Recover interrupted staging</a></p>
+<p>If you change computers, <a href="project-transfer.md">transfer the project checkpoint</a> and sign in on the receiving computer. Keep only one working copy active.</p>
+<h2 id="storage-and-cleanup">12. Storage and cleanup</h2>
+<p>Back up the project databases and logs, including the Cloud transfer history. Local and Cloud cleanup have <a href="lite-setup.html#storage-and-cleanup">separate controls</a>. Keep the app open to check tasks and clean up verified copies.</p>
+<p>For completed uploads, SWOTFlow checks the Earth Engine asset and deletes only the recorded generation of its staging object when cleanup is enabled. The interruption safeguard can also release a recoverable automatic transfer for local retry. Ambiguous submissions and replaced objects require review. Check for retained copies in Statistics.</p>
+<p>The automatic staging cap covers this project's reservations and tracked copies. <a href="batch-overlap.html#optional-controls-in-v0200">Shared bucket accounting</a> can include other live objects when enabled. Manual uploads, retained versions and transfer charges can still increase costs.</p>
+<p>Storage cost is approximately the sum of each file's GiB multiplied by its hours in storage and the regional hourly rate. Continuous per-file ingestion lowers residence time compared with staging the entire continent first. Standard storage has no minimum storage duration, but requests, retention features and location-dependent transfers can add costs. Use <a href="https://cloud.google.com/storage/pricing">current Google pricing</a> and the pilot bill rather than treating an estimate as a cap.</p>
+<h2 id="troubleshooting">Troubleshooting</h2>
 <ul>
 <li><strong>Credentials not found / unauthorised:</strong> repeat Sign in with Google on this computer using the authorized account and confirm EE project registration.</li>
 <li><strong>403 / permission denied:</strong> check the roles in step 6, billing, APIs, collection access and institutional policies. Repeated retries cannot repair missing permissions.</li>
@@ -78,5 +131,6 @@
 <li><strong>Metadata/checksum/generation mismatch (BLOCKED):</strong> retain both copies and review the discrepancy. Automatic overwrite is deliberately disabled. Do not repeatedly retry an unexplained mismatch.</li>
 <li><strong>Verified but staging retained:</strong> check Cloud cleanup selection, object permissions, holds/retention and the cleanup detail. EE completion remains recorded even if bucket deletion fails.</li>
 </ul>
-<p>For a first-time setup, complete steps 1-8 before requesting the live pilot. No Cloud billing account, bucket or production migration has been created by the development work.</p>
-</body></html>
+</main>
+</body>
+</html>
