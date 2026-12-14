@@ -422,7 +422,7 @@ def _restore_paths(stage: Path, destination: Path, manifest: dict, gdal: str, pr
                 relocation._remap_verification_database(path, mapper)
             continue
         if path.suffix not in {".yaml", ".json", ".csv"} or name.startswith((
-                "00_logs/manual_batches/", "00_logs/lite_plan_history/", "profiles/")):
+                "00_logs/manual_batches/", "profiles/")):
             continue
         tmp = path.with_suffix(".relocating")
         if path.suffix == ".csv":

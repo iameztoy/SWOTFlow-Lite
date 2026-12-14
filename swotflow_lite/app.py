@@ -36,8 +36,8 @@ class LiteApp:
         self.stats_generation=0;self.stats_last=0.0;self.active_project=None
         from swotflow_lite.handoff import TransferStop
         self.events=Queue(); self.stop=TransferStop(); self.buttons=[]
-        root.title(f"SWOTFlow Lite v{__version__}"); root.geometry("1120x820")
-        self.title=tk.StringVar(value="Create or open a separate Lite project")
+        root.title(f"SWOTFlow v{__version__}"); root.geometry("1120x820")
+        self.title=tk.StringVar(value=f"SWOTFlow v{__version__}")
         header = ttk.Frame(root)
         header.pack(fill="x", padx=14, pady=10)
         ttk.Label(header,textvariable=self.title,font=("Segoe UI",12,"bold")).pack(side="left")
@@ -50,6 +50,8 @@ class LiteApp:
         self.tabs={}
         for name in ("Project", "Process", "Cloud", "Statistics"):
             outer=ttk.Frame(self.notebook); self.notebook.add(outer,text=name)
+            if name=="Project":
+                self.project_page=outer
             if name=="Statistics":
                 frame=ttk.Frame(outer,padding=12);frame.pack(fill="both",expand=True)
                 self.tabs[name]=frame;continue
@@ -67,6 +69,10 @@ class LiteApp:
             frame.columnconfigure(1,weight=1); self.tabs[name]=frame
         self.vars={}
         self._project_tab(); self._process_tab(); self._cloud_tab(); self._statistics_tab()
+        from swotflow_lite.home import Home
+        self.home = Home(self)
+        self.notebook.insert(0, self.home, text="Home")
+        self.notebook.select(self.home)
         self.status=tk.StringVar(value="Ready. No project data is stored in the application folder.")
         ttk.Label(root,textvariable=self.status,wraplength=1080).pack(fill="x",padx=12,pady=5)
         self.run_progress = RunProgressPanel(root)
@@ -187,6 +193,13 @@ class LiteApp:
         self.prepare_cleanup_control = ttk.Checkbutton(route, text="Also prepare and upload complete groups during cleanup",
                                                        variable=self.prepare_cleanup)
         self.prepare_cleanup_control.grid(row=8, column=0, sticky="w")
+        self.adaptive_downloads = tk.BooleanVar(value=False)
+        self.adaptive_control = ttk.Checkbutton(route, variable=self.adaptive_downloads,
+            text="Adaptive NASA downloads · slow down when mosaics are waiting to upload")
+        self.adaptive_control.grid(row=9, column=0, sticky="w")
+        self.retry_groups = tk.BooleanVar(value=False)
+        ttk.Checkbutton(route, variable=self.retry_groups, text="Retry held extraction and mosaic groups once after other batches").grid(
+            row=10, column=0, sticky="w")
         self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
         self.pending_options.grid(row=5, column=0, sticky="w")
@@ -284,6 +297,10 @@ class LiteApp:
         else:
             self.overlap_control.grid_remove()
             self.ahead_control.grid_remove()
+        if automatic and self.prepare_ahead.get() and self.group_pipeline.get():
+            self.adaptive_control.grid()
+        else:
+            self.adaptive_control.grid_remove()
         if automatic and self.prepare_ahead.get() and LABELS.get(self.vars["grouping"].get()) == HEMISPHERE:
             self.cleanup_ahead_control.grid()
             self.cleanup_ahead_control.configure(state="normal" if self.group_pipeline.get() and self.intermediate.get() else "disabled")
@@ -332,8 +349,13 @@ class LiteApp:
             (2,"staging_gib","Automatic staging cap (GiB)","3"),(3,"prefix","App-owned staging prefix","swotflow-lite")):
             self.entry("Cloud",row+6,key,label,value)
         self.cloud_cleanup=tk.BooleanVar(value=True)
+        self.shared_bucket=tk.BooleanVar(value=False)
         cleanup_options = ttk.Frame(f)
         cleanup_options.grid(row=10,column=0,columnspan=2,sticky="w",pady=8)
+        ttk.Checkbutton(cleanup_options, text="Count other projects’ objects toward the automatic staging cap",
+                        variable=self.shared_bucket).pack(anchor="w")
+        ttk.Label(cleanup_options, text="Optional bucket listings can add request charges. Other PCs can upload between checks. "
+                  "For a strict limit, split the capacity between PCs.", wraplength=800).pack(anchor="w")
         ttk.Checkbutton(cleanup_options,text="Remove verified Cloud staging copies",variable=self.cloud_cleanup).pack(anchor="w")
         self.recover_staging = tk.BooleanVar(value=True)
         ttk.Checkbutton(cleanup_options, text="On interruption, release safely recoverable automatic uploads for local retry",
@@ -405,6 +427,28 @@ class LiteApp:
         """Restore detailed full-app accounting without adding pipeline mutations."""
         self.statistics_panel=StatisticsPanel(self.tabs["Statistics"],self.refresh_statistics,self.export_statistics,self.load_nasa_search)
         self.statistics_panel.pack(fill="both",expand=True)
+        self.button(self.statistics_panel.actions, "Compare collections…", self.compare_collections)
+
+    def compare_collections(self):
+        """Only explicit comparisons make the additional inventory requests."""
+        from tkinter import simpledialog
+        from swotflow_lite.integrity import compare_collections
+        from swotflow.earthengine.cloud.transport import GoogleTransport
+        if self.busy or not self.project:
+            return
+        first = self.project.config["destination_parent"]
+        second = simpledialog.askstring("Compare source lists", f"Compare {first} with another collection.\n"
+            "Enter its full ID. This reads both EE inventories without modifying them.", parent=self.root)
+        if not second:
+            return
+
+        def compare(project):
+            transport = GoogleTransport(CloudConfig.from_dict(project.config["cloud_upload"]))
+            try:
+                return compare_collections(transport, first, second.strip())
+            finally:
+                transport.http.close()
+        self.launch("Collection comparison", compare, save=False, on_success=self.statistics_panel.show_comparison)
 
     def new(self) -> None:
         """Create new data outside either app checkout."""
@@ -441,15 +485,18 @@ class LiteApp:
         self.vars["manual_plan"].set(""); self.mode.set(l["mode"])
         self.intermediate.set(l["cleanup_intermediates"]);self.mosaic_cleanup.set(l["cleanup_mosaics"])
         self.cloud_cleanup.set(cloud.get("delete_after_verification",True))
+        self.shared_bucket.set(cloud.get("shared_bucket", False))
         self.numeric_orbit_ids.set(cloud.get("numeric_orbit_ids", False))
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
+        self.retry_groups.set(l.get("retry_groups", False))
+        self.adaptive_downloads.set(l.get("adaptive_downloads", False))
         self.download_cleanup.set(l.get("download_during_cleanup", False))
         self.prepare_cleanup.set(l.get("prepare_during_cleanup", False))
         self.prepare_ahead.set(l.get("prepare_one_ahead", False))
         self.group_pipeline.set(l.get("process_verified_groups", True))
         self.overlap_ee.set(l.get('overlap_ee_ingestion',False))
-        self.title.set(f"SWOTFlow Lite v{__version__} — {project.root}")
+        self.title.set(f"SWOTFlow v{__version__} — {project.root}")
         self.transfer.refresh()
         from swotflow_lite.handoff import PARKED
         if (project.root / PARKED).exists():
@@ -480,10 +527,14 @@ class LiteApp:
                                          "and choose the new collection before Catalogue / plan.")
             c["cloud_upload"]["auth_mode"] = "browser"
             c["cloud_upload"]["numeric_orbit_ids"] = self.numeric_orbit_ids.get()
+            if self.shared_bucket.get() or "shared_bucket" in c["cloud_upload"]:
+                c["cloud_upload"]["shared_bucket"] = self.shared_bucket.get()
             c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
             c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
+            c["lite"]["retry_groups"] = self.retry_groups.get()
+            c["lite"]["adaptive_downloads"] = self.adaptive_downloads.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
             c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
             c["lite"]["prepare_during_cleanup"] = self.prepare_cleanup.get()
@@ -596,6 +647,10 @@ class LiteApp:
         threading.Thread(target=work,daemon=True,name="lite-statistics").start()
 
     def statistics_selected(self,event: object=None) -> None:
+        if self.notebook.select() == str(self.home) and not self.busy:
+            self.log.pack_forget()
+        elif not self.log.winfo_manager():
+            self.log.pack(fill="both",padx=12,pady=(0,8))
         if self.auto_statistics and self.notebook.tab(self.notebook.select(),"text")=="Statistics":self.refresh_statistics()
 
     def poll_statistics(self) -> None:
@@ -640,12 +695,22 @@ class LiteApp:
         for button in self.buttons:button.configure(state="disabled")
         self.transfer.refresh(label)
         self.status.set(label+" running…")
+        if not self.log.winfo_manager():
+            self.log.pack(fill="both",padx=12,pady=(0,8))
         self.run_progress.pack(fill="x", padx=12, pady=(0, 4), before=self.log)
         self.run_progress.start(label)
         def background() -> None:
             try:
                 result = task(project)
                 message = result if completion_message else label+" finished. Review pending/attention counts."
+                if cloud and project and label not in {"Google sign-in", "Checking Cloud access"}:
+                    from swotflow_lite.integrity import remaining_cleanup, cleanup_message
+                    try:
+                        pending = remaining_cleanup(project)
+                        if pending:
+                            message = f"{message} {cleanup_message(pending)}"
+                    except Exception as exc:
+                        message += f" Cleanup status unavailable ({type(exc).__name__}). Check Cloud and Statistics."
                 self.events.put(("done", message))
                 if on_success is not None:
                     self.events.put(("ui_result", (on_success, result)))
@@ -698,7 +763,8 @@ class LiteApp:
                         for button in self.buttons:button.configure(state="normal")
                         self.transfer.finished()
                         if kind=="error":messagebox.showerror("Operation needs attention",value)
-                        if self.auto_statistics:self.refresh_statistics()
+                        if self.auto_statistics and not value.startswith("Collection comparison"):
+                            self.refresh_statistics()
         except Empty:pass
         # Limit the text widget only. Full stage logs, Statistics and exports stay on disk.
         if int(self.log.index("end-1c").split(".")[0]) > 3000:

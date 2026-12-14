@@ -74,6 +74,11 @@ class CloudJournal:
         with self.connection() as db:
             return db.execute("SELECT COALESCE(SUM(size),0) FROM uploads WHERE bucket=? AND deleted_at IS NULL AND state<>'WAITING_CAP'", (bucket,)).fetchone()[0]
 
+    def reservations(self, bucket):
+        with self.connection() as db:
+            return [json.loads(row[0]) for row in db.execute(
+                "SELECT payload FROM uploads WHERE bucket=? AND deleted_at IS NULL AND state<>'WAITING_CAP'", (bucket,))]
+
     def other_pending_reference(self, row):
         with self.connection() as db:
             return db.execute("SELECT 1 FROM uploads WHERE bucket=? AND object_name=? AND asset<>? AND state<>'VERIFIED' LIMIT 1",

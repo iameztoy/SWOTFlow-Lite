@@ -70,6 +70,8 @@ class CleanupDownload:
 
     def width(self, granule):
         """One original at a time until adoption. Never anticipate reclaimed space."""
+        if not self.bounded() and getattr(getattr(self, "groups", None), "pressure", None):
+            return self.groups.pressure.width(granule)
         if not self.bounded() or self.is_set():
             return self.config.batch_size
         size, _, _ = provider_integrity(granule)

@@ -190,6 +190,8 @@ class GoogleTransport:
         if result.get("retentionPolicy", {}).get("retentionPeriod"):
             raise ValueError("The staging bucket has enforced retention; use a dedicated temporary bucket without retention.")
         required = ["storage.objects.create", "storage.objects.get"]
+        if self.config.shared_bucket:
+            required.append("storage.objects.list")
         if self.config.delete_after_verification:
             required.append("storage.objects.delete")
         permissions = self.request("GET", f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}/iam/testPermissions",
@@ -202,6 +204,30 @@ class GoogleTransport:
         if result.get("billing", {}).get("requesterPays"):
             raise ValueError("Use a dedicated staging bucket without Requester Pays.")
         return result
+
+    def object_sizes(self):
+        """Only names, live generations and sizes. Never read or remove another owner's data."""
+        url = f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}/o"
+        params = {"fields": "nextPageToken,items(name,generation,size)", "maxResults": 1000}
+        seen, objects = set(), {}
+        while True:
+            response = self.request("GET", url, action="Check shared bucket usage", params=dict(params))
+            if response.status_code != 200:
+                raise CloudHTTPError("Check shared bucket usage", response.status_code)
+            page = response.json()
+            for item in page.get("items", []):
+                key = (item["name"], str(item["generation"]))
+                size = int(item["size"])
+                if key in objects or size < 0:
+                    raise ValueError("Unstable shared bucket listing. Retain the queue and retry.")
+                objects[key] = size
+            token = page.get("nextPageToken")
+            if not token:
+                return objects
+            if token in seen:
+                raise ValueError("Repeated bucket page. Retain the queue and retry.")
+            seen.add(token)
+            params["pageToken"] = token
 
     def object_url(self, row):
         return f"https://storage.googleapis.com/storage/v1/b/{quote(row['bucket'], safe='')}/o/{quote(row['object'], safe='')}"

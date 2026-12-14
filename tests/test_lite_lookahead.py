@@ -193,9 +193,10 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(len(sent), 4)
             self.assertEqual(prepared, [first["id"], next_batch["id"]])
 
-    def exercise_download_recovery(self, look_ahead, interrupted_stream=False):
+    def exercise_download_recovery(self, look_ahead, interrupted_stream=False, stage="download"):
         from swotflow_lite import statistics
-        self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead)
+        self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead,
+                                   retry_groups=stage != "download")
         batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
         first, healthy, last = (b["id"] for b in batches)
         if interrupted_stream:
@@ -209,9 +210,12 @@ class SchedulerTests(unittest.TestCase):
                 [batch["tile"]], batch["start"], batch["end"], run_id=key, run_dir=folder))
             state.preflight_ok = True
             fails = attempts.count(key) <= {first: 2, healthy: 0, last: 1}[key]
-            result = runner.engine.AutomationStageResult(key, batch["tile"], "download", "failed" if fails else "success",
-                message="Status code: 502" if fails else "", retry_source_download=fails,
-                unverified_sources=list(batch["expected"]) if fails else [])
+            affected = list(batch["expected"]) if fails else []
+            result = runner.engine.AutomationStageResult(key, batch["tile"], stage, "failed" if fails else "success",
+                message="Temporary failure" if fails else "", retry_source_download=fails and stage=="download",
+                unverified_sources=affected if stage=="download" else [],
+                unreadable_sources=affected if stage=="extract" else [],
+                failed_mosaic_sources=affected if stage=="mosaic" else [])
             if fails:
                 state.errors = [result.message]
             runner.engine.append_stage_result(state, result)
@@ -233,7 +237,8 @@ class SchedulerTests(unittest.TestCase):
             plan = runner.run(self.project, threading.Event())
             complete = "ee_verified" if look_ahead else "locally_ready"
             self.assertEqual(attempts, [first, healthy, last, first, last])
-            self.assertEqual([b["state"] for b in plan["batches"]], ["download_pending", complete, complete])
+            held = {"download":"download_pending","extract":"source_read_pending","mosaic":"mosaic_pending"}
+            self.assertEqual([b["state"] for b in plan["batches"]], [held[stage], complete, complete])
             self.assertEqual(published, [healthy, last] if look_ahead else [])
             stats = statistics.snapshot(self.project)
             self.assertEqual([r["filename"] for r in stats["tables"]["download_gaps"]], list(batches[0]["expected"]))
@@ -249,6 +254,12 @@ class SchedulerTests(unittest.TestCase):
 
     def test_prepare_only_recovers_after_healthy_batches_without_cloud(self):
         self.exercise_download_recovery(False)
+
+    def test_optional_extraction_retry_in_lookahead_preserves_completed_groups(self):
+        self.exercise_download_recovery(True, stage="extract")
+
+    def test_optional_mosaic_retry_keeps_prepared_outputs_and_pending_stats(self):
+        self.exercise_download_recovery(False, stage="mosaic")
 
     def test_resuming_an_interrupted_stream_in_prepare_only_mode_keeps_other_windows_moving(self):
         self.exercise_download_recovery(False, interrupted_stream=True)

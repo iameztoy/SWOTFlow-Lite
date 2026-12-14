@@ -166,7 +166,7 @@ class TwoBatchTests(TestCase):
             replace(download, "import_earthaccess", return_value=service)
             replace(download, "build_download_preview", side_effect=lambda config, **kw:previews[config.start_date])
             replace(runner, "sync_and_cleanup")
-            replace(runner, "verified_source_evidence", side_effect=lambda *a:(dict(represented), {}))
+            replace(runner, "verified_source_evidence", side_effect=lambda *a, **kw:(dict(represented), {}))
             replace(overlap, "reconcile")
             replace(lookahead, "publish", side_effect=send)
             with mock.patch.object(deferred_cleanup, "finish_batch", side_effect=clean):

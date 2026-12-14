@@ -6,11 +6,11 @@ from swotflow_lite.project import cleanup_overlap_enabled
 from swotflow.project.insights import collect_project_insights
 from swotflow_lite.overlap import active_batches, checked_pipeline_state, enabled, observed_batch_checkpoint, submitted_sources
 from swotflow_lite.runner import verified_source_evidence, cloud_rows
-from swotflow_lite.statistics_details import collect_details
+from swotflow_lite.statistics_details import collect_details, ReportSources
 from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups, project_groups
 
 
-def collection_lineage(project: object) -> dict:
+def collection_lineage(project: object, *, rows=(), read_history=None) -> dict:
     """Expose unknown collection members without erasing this project's receipts.
 
     This is read-only accounting from the last complete inventory. It does not
@@ -28,7 +28,7 @@ def collection_lineage(project: object) -> dict:
         inventory = load_inventory(store, project.config["destination_parent"])
         if not inventory:
             return {"status": "not_checked", "unresolved_assets": [], "conflicts": [], "checked_at": ""}
-        manifest = read_project_snapshot(project.root)["mosaic_manifest"]
+        manifest = (read_history() if read_history else read_project_snapshot(project.root))["mosaic_manifest"]
         represented, unresolved = represented_inputs(inventory, manifest)
         known = {row["asset_id"] for row in represented}
         memberships = {(row["asset_id"], row["filename"]) for row in represented}
@@ -36,9 +36,27 @@ def collection_lineage(project: object) -> dict:
         inventory_time = inventory.get("finished_utc")
         current = recent(inventory_time)
         sources_by_asset = {}
+        submissions = {r["asset_id"]:r for r in rows if r["state"] == "VERIFIED"}
+        errors = {}
         assets_since_inventory = set()
         for asset in inventory["assets"]:
             receipt = ingestions.get(asset["id"], {})
+            row = submissions.get(asset["id"])
+            if row:
+                from swotflow.earthengine.cloud.manifest import submitted_manifest, timestamp as ee_time
+                from swotflow.verification.grid import check_grid
+                try:
+                    check_grid(row["receipt"].get("native_grid"), asset)
+                    if row.get("manifest"):
+                        submitted = submitted_manifest(row)
+                        if any(asset.get("properties", {}).get(k) != v for k,v in submitted["properties"].items()):
+                            raise ValueError("Submitted metadata does not match the saved inventory.")
+                        if any(k in submitted and (not asset.get(k) or ee_time(submitted[k]) != ee_time(asset[k]))
+                               for k in ("startTime", "endTime")):
+                            raise ValueError("Acquisition time does not match the submitted mosaic.")
+                except (ValueError, KeyError, TypeError) as exc:
+                    errors[asset["id"]] = str(exc)
+                    continue
             pixel = pixels.get(asset["id"], {})
             sources = (receipt.get("sources") if bound_ingestion(receipt, asset) else
                        pixel.get("sources") if pixel.get("passed") is True and pixel.get("mode") == "full"
@@ -68,6 +86,7 @@ def collection_lineage(project: object) -> dict:
                       "sources": sorted({n for _, n in values})}
                      for identity, values in owners.items() if len(values) > 1]
         return {"status": "current" if current else "stale",
+                "metadata_errors": errors,
                 "unresolved_assets": [row for row in unresolved if row["asset_id"] not in known],
                 "conflicts": conflicts,
                 "observed_sources": {n:p for sources in sources_by_asset.values() for n,p in sources.items()},
@@ -88,13 +107,18 @@ def snapshot(project: object) -> dict:
     path = project.root/"00_logs/lite_plan.json"
     plan = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     groups = project_groups(project, plan)
-    represented, conflicts = verified_source_evidence(project, groups)
-    lineage = collection_lineage(project)
+    cloud = cloud_rows(project)
+    represented, conflicts = verified_source_evidence(project, groups, rows=cloud)
+    from functools import lru_cache
+    from swotflow.catalog.history import read_project_snapshot
+    @lru_cache(maxsize=1)
+    def history():
+        return read_project_snapshot(project.root)
+    lineage = collection_lineage(project, rows=cloud, read_history=history)
     # A newer inventory can invalidate a previously VERIFIED queue receipt.
     if lineage["status"] == "current":
         observed = lineage.get("observed_sources", {})
         represented = {k:v for k,v in represented.items() if observed.get(k) == v}
-    cloud = cloud_rows(project)
     from swotflow_lite.overlap import deferred_sources
     submitted = submitted_sources(cloud, groups)
     deferred = deferred_sources(cloud, groups)
@@ -144,6 +168,9 @@ def snapshot(project: object) -> dict:
                "Lite mosaics waiting locally for staging capacity":str(sum(r["state"] == "WAITING_CAP" or r.get("capacity_pending", False) for r in cloud)),
                "Lite batch overlap": "enabled" if enabled(project.config) else "disabled",
                "Lite group processing during NASA downloads": "enabled" if project.config["lite"].get("process_verified_groups", True) else "disabled",
+               "Adaptive NASA downloads selected": "yes" if project.config["lite"].get("adaptive_downloads") else "no",
+               "Additional local group recovery selected": "yes" if project.config["lite"].get("retry_groups") else "no",
+               "Shared bucket accounting selected": "yes" if project.config.get("cloud_upload", {}).get("shared_bucket") else "no",
                "Lite NASA download during zone cleanup": "enabled" if cleanup_overlap_enabled(project.config) else "disabled",
                "Lite mosaic preparation during zone cleanup": "enabled" if cleanup_overlap_enabled(project.config)
                          and project.config["lite"].get("prepare_during_cleanup") else "disabled",
@@ -158,7 +185,8 @@ def snapshot(project: object) -> dict:
                "Lite collection assets with unresolved source lineage":str(len(lineage["unresolved_assets"])),
                "Lite collection conflicting acquisition ownership":str(len(lineage["conflicts"])),
                "Lite plan scope":str(plan.get("scope", "Not planned")), **metrics}
-    exact_count=len(input_groups(expected,EXACT)) if expected else 0
+    index = ReportSources(expected, project.config["mosaic"].get("grouping_mode", EXACT))
+    exact_count = index.exact_count
     grouped_count=sum((b['groups'] if 'groups' in b else len(input_groups(b['expected'],b.get('grouping_mode',EXACT)))) for b in plan.get('batches',[]))
     metrics.update({'Lite planned mosaics':str(grouped_count),
                     'Lite mosaics with tile-by-tile grouping':str(exact_count),
@@ -172,7 +200,8 @@ def snapshot(project: object) -> dict:
         "Manual batches: originals awaiting browser upload":str(sum(not r['manual_import'].get('generation') for r in manual)),
         "Manual batches: source cleanup errors":str(sum(bool(r['manual_import'].get('cleanup_error')) for r in manual))})
     inputs_complete = bool(expected) and not conflicts and verified == len(expected)
-    details = collect_details(project, plan, represented, lineage, insights, cloud)
+    details = collect_details(project, plan, represented, lineage, insights, cloud, read_history=history, index=index)
+    del index
     complete = inputs_complete and bool(details["tiles"]) and all(t["state"] in {"complete", "no_available_acquisitions"} for t in details["tiles"])
     metrics = {"Lite finished tiles across entire requested period":f"{details['finished_tiles']}/{len(details['tiles'])}",
                "Lite tile completion states":str(details["tile_status_counts"]),
@@ -199,10 +228,13 @@ def snapshot(project: object) -> dict:
     details['tables']['zones'] = zone_rows
     details['definitions']['zones'] = 'Full requested scope per zone/hemisphere. Original tiles and filenames remain separate in the source tables; local-ready is not EE-complete.'
 
-    return {**details,"metrics":metrics,"batches":rows,"scope":plan.get("scope"),
+    result = {**details,"metrics":metrics,"batches":rows,"scope":plan.get("scope"),
             "empty_catalogue_windows":[s for s in plan.get("scans",[]) if s["preferred_files"]==0],
             "project_inputs_complete":inputs_complete, "complete":complete,
             "status":"not_planned" if not plan else "plan_required" if not details["scope_matches"] or any(t["state"]=="plan_required" for t in details["tiles"]) else "no_available_acquisitions" if not expected else "ee_verified" if complete else "collection_review_required" if inputs_complete else "incomplete",
             "collection_lineage":{k:v for k,v in lineage.items() if k not in {"asset_source_digests", "sources_since_inventory"}},
             "conflicts":conflicts,
             "note":"EE values reflect recorded verification; use Sync EE for a fresh remote check. Local-only processing is not EE completion."}
+    from swotflow_lite.integrity import add_integrity
+    add_integrity(result, groups, cloud, lineage, project.config.get("cloud_upload", {}).get("delete_after_verification", True))
+    return result

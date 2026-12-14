@@ -164,6 +164,11 @@ class GroupedRasterTests(unittest.TestCase):
                     self.assertEqual(raster.GetSpatialRef().GetAuthorityCode(None),str(epsg))
                     self.assertEqual(raster.GetRasterBand(1).ReadAsArray()[2,5],200)
                     self.assertEqual(raster.GetRasterBand(2).ReadAsArray()[2,5],1)
+                    x, dx, sx, y, sy, dy = raster.GetGeoTransform()
+                    grid = {"crsCode": f"EPSG:{epsg}",
+                            "dimensions": {"width": raster.RasterXSize, "height": raster.RasterYSize},
+                            "affineTransform": {"translateX": x, "translateY": y, "scaleX": dx,
+                                                "scaleY": dy, "shearX": sx, "shearY": sy}}
                     raster=None
                     before=output.read_bytes();c['lite']['cleanup_intermediates']=True
                     with mock.patch.object(engine,'execute_download_result',side_effect=AssertionError('Cleanup Resume redownloaded')):
@@ -181,18 +186,27 @@ class GroupedRasterTests(unittest.TestCase):
                         # Exercise the supported two-interpreter Windows installation.
                         model.save_project(project)
                         code = ("import json,sys; from pathlib import Path; "
+                                "batch,grid=json.load(sys.stdin); "
                                 "from swotflow_lite.project import open_project; "
                                 "from tests.test_lite_grouped_rasters import GroupedRasterTests; "
                                 "GroupedRasterTests().check_cloud_handoff(open_project(Path(sys.argv[1])), "
-                                "json.load(sys.stdin), Path(sys.argv[2]), Path(sys.argv[3]))")
+                                "batch, Path(sys.argv[2]), Path(sys.argv[3]), grid)")
                         child = subprocess.run([app_python, "-B", "-c", code, str(project.root), str(folder), str(output)],
-                            input=json.dumps(batch), text=True, capture_output=True, timeout=60)
+                            input=json.dumps([batch,grid]), text=True, capture_output=True, timeout=60)
                         self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
 
-    def check_cloud_handoff(self, project, batch, folder, output):
+    def check_cloud_handoff(self, project, batch, folder, output, grid):
         from swotflow_lite import lookahead, runner
         from tests.test_cloud_upload import FakeTransport, MemorySecrets
-        remote = FakeTransport()
+        class RasterTransport(FakeTransport):
+            def operation(self, rid):
+                result = super().operation(rid)
+                if result.get("done") and "error" not in result:
+                    name = self.operations[rid]["manifest"]["name"]
+                    self.assets[name]["bands"] = [{"id": band, "grid": grid} for band in ("b1", "b2")]
+                return result
+
+        remote = RasterTransport()
         remote.complete_after = 0
         remote.ee.data.listAssets.side_effect = lambda _: {"assets": list(remote.assets.values())}
         remote.ee.data.listOperations.return_value = []

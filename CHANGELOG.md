@@ -1,5 +1,14 @@
 # Release history
 
+## 0.20.0 - 14 December 2026
+
+- **SWOTFlow** opens on an illustrated Home page with shortcuts to create, open or import a project. Existing Lite installations use the same launcher and updater.
+- Before removing verified copies, SWOTFlow checks the saved native grid against the elevation and quality band metadata in Earth Engine. A different CRS, size, pixel spacing or origin holds that mosaic for review. Verification adds no remote pixel reads.
+- **Statistics → Project integrity** shows the planned sources and mosaics, matching EE evidence, duplicate memberships, recovery work and remaining Cloud copies. An explicit comparison of two collections finds matching source lists without modifying assets.
+- Statistics reuses filenames and file history within each refresh. Inventory and scheduler checks avoid repeated database reads and checkpoint writes. Transferred projects retain earlier stage history even when the original drive is unavailable.
+- Three optional controls cover adaptive NASA transfers, a final catch-up pass for named local failures and shared bucket usage. All start off. See [performance and cost considerations](docs/batch-overlap.md#optional-controls-in-v0200).
+- v0.19.2 projects keep the same grouping, overlap rules, raster values, filenames, metadata, source checksums and task identities. A worker already running continues on its installed version.
+
 ## 0.19.2 - 6 December 2026
 
 - Lite retries a plan or stage checkpoint save when a Windows reader briefly blocks replacement. The previous checkpoint stays readable throughout the retry. Once the file is available, processing continues with the same NASA selections and upload receipts.

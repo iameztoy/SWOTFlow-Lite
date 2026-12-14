@@ -1,4 +1,26 @@
-# Batch overlap and worker tuning — v0.18.0
+# Batch overlap and worker tuning
+
+## Optional controls in v0.20.0
+
+For a run that already keeps Earth Engine supplied, leave the three new controls off. Existing download, transfer, ingestion, disk and staging limits continue to apply. None of these options changes the selected NASA files or the membership of a mosaic.
+
+| Control | When it helps | Cost or limitation |
+| --- | --- | --- |
+| **Process → Adaptive NASA downloads** | Downloads compete with uploads on a slow connection. Requires Fully automatic, one batch ahead and verified group processing. | When the upload backlog grows, NASA requests can shrink to a quarter of the configured thread count, with at least one file. This can delay preparation on fast connections. |
+| **Process → Retry held extraction and mosaic groups once after other batches** | A local read or mosaic failure names specific planned files. The worker revisits the affected window after ordinary work, using the existing plan and reusable receipts. | Adds one bounded attempt per affected window. An unreadable input may fail again. A persistent failure remains visible in the recovery queue. |
+| **Cloud → Count other projects’ objects toward the automatic staging cap** | Separate runs use a common bucket. A listing adds other live objects to this project's own byte reservations, counting a matching generation once. | Needs permission to list objects. Requests can cost money and take time. A worker can reuse a listing for up to 30 seconds. Competing computers can upload between checks. |
+
+With adaptive downloads, the target queue size is the smaller of the concurrent Cloud transfer and active EE ingestion limits. When no TIFF is waiting, the downloader prioritizes up to that many small complete groups, then returns to chronological order. At twice the target it narrows subsequent NASA requests. When the backlog falls to half the target, ordinary request sizes resume. The one-writer limit during early cleanup still applies.
+
+For a combined staging budget across two computers, divide the available capacity between the projects and allow for other objects and manual uploads. Each controller has its own queue. The shared bucket option cannot reserve space atomically across machines. It never removes another project's objects.
+
+## Reading the verification results
+
+The saved NASA plan supplies the expected preferred filenames and checksums. Each mosaic requires its complete group, including any inputs with no usable water elevation. A valid input can be covered by a better-quality observation where files overlap. A count of valid sources does not tell you how many pixels each source contributed.
+
+SWOTFlow checks the EE revision, source digest, TIFF digest, submitted properties and acquisition times. It compares both band grids with the saved local CRS, dimensions and six affine transform coefficients. Older projects can use the existing mosaic ledger. This catches a displaced grid but cannot detect shifts inside an unchanged grid or certify pixel values. A mismatch retains the affected copies for review. Do not start a second upload to resolve a discrepancy.
+
+**Statistics → Project integrity** uses saved evidence and shows the inventory timestamp. A confirmed ingestion can still have outstanding bucket cleanup. Use **Cloud → Sync EE / clean verified copies** to refresh the evidence and retry eligible deletions with cleanup enabled. **Compare collections…** separately reads the full metadata for two collections. Images without a usable source digest are counted as excluded. A match indicates the same recorded inputs, and a matching TIFF digest gives additional evidence about the submitted bytes.
 
 ## Download during zone cleanup
 

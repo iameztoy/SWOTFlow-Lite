@@ -28,6 +28,8 @@ class VerifiedGroups:
         self.pending: dict[str, set[str]] = {}
         self.groups: dict[str, dict] = {}
         self.mosaic = None
+        from swotflow_lite.adaptive import current
+        self.pressure = current.get()
 
     def select(self, preview: DownloadPreview) -> list[str]:
         if not preview.history_scan_id:
@@ -44,7 +46,8 @@ class VerifiedGroups:
         self.mosaic = mosaic
         groups = expected_mosaic_groups(expected, mosaic)
         ordered = []
-        for key in sorted(groups, key=lambda group: (group.start_date, group.cycle_id, group.pass_id)):
+        keys = sorted(groups, key=lambda group: (group.start_date, group.cycle_id, group.pass_id))
+        for key in (self.pressure.prioritize(keys, groups) if self.pressure else keys):
             group = groups[key]
             ordered.extend(group)
             remaining = set(group)
@@ -92,8 +95,9 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
 
     def fetch() -> DownloadResult:
         try:
+            options = {"transfer_width": groups.pressure.width} if groups.pressure else {}
             return download(download_config, progress_callback=download_progress, stop_event=stopping,
-                            on_selection=groups.select, on_verified=groups.verified)
+                            on_selection=groups.select, on_verified=groups.verified, **options)
         finally:
             groups.ready.put(None)
 

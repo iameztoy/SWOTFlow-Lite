@@ -342,9 +342,11 @@ def ingestion_properties(receipt: dict) -> dict[str, str]:
 def bound_ingestion(receipt: dict, asset: dict) -> bool:
     """Require the same confirmed EE revision, never presence/name alone."""
     from swotflow.consolidation.core import snapshot_asset
+    from swotflow.verification.grid import matches_grid
     required = {"token", "local_sha256", "sources", "asset_id"}
     return bool(required <= receipt.keys() and receipt.get("sources") and receipt.get("local_sha256")
                 and receipt.get("asset_id") == asset.get("id") and receipt.get("phase") == "confirmed" and
+                matches_grid(receipt.get("native_grid"), asset) and
                 receipt.get("asset_fingerprint") == digest(snapshot_asset(asset)) and
                 all(asset.get("properties", {}).get(k) == v for k, v in ingestion_properties(receipt).items()))
 
@@ -621,10 +623,11 @@ def save_inventory(store: VerificationStore, inventory: dict) -> None:
     temp.write_text(json.dumps(inventory), encoding="utf-8")
     temp.replace(inventory_path(store))
     from swotflow.consolidation.core import snapshot_asset
+    from swotflow.verification.grid import matches_grid
     submissions = store.ingestions()
     for asset in inventory["assets"]:
         receipt = submissions.get(asset["id"], {})
-        if receipt.get("phase") in {"attempted", "submitted"} and all(asset.get("properties", {}).get(k) == v
+        if receipt.get("phase") in {"attempted", "submitted"} and matches_grid(receipt.get("native_grid"), asset) and all(asset.get("properties", {}).get(k) == v
                                                        for k, v in ingestion_properties(receipt).items()):
             store.record_ingestion({**receipt, "phase": "confirmed", "observed_utc": utc_now(),
                                     "asset_fingerprint": digest(snapshot_asset(asset))})
@@ -679,6 +682,7 @@ def active_proofs(store: VerificationStore, collection: str, *, include_ingestio
             evidence = "confirmed_ingestion"
         for name, checksum in receipt.get("sources", {}).items():
             candidates[name].append({"asset_id": asset["id"], "checksum": checksum,
+                                     "bands": asset.get("bands", []),
                                      "local_sha256": receipt.get("local_sha256", ""),
                                      "auxiliary_hashes": receipt.get("auxiliary_hashes", receipt.get("local_auxiliary_hashes", {})),
                                      "evidence": evidence})

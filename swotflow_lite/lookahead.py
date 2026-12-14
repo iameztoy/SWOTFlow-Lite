@@ -183,6 +183,9 @@ def run_pipeline(project, plan, stop, progress, meter):
             previous = active[1] if active else None
             streaming_job = (batch, pool.submit(publisher_context.copy().run, publish, project, batch, stream, progress,
                                                 preceding=previous))
+        from swotflow_lite.adaptive import current
+        if pressure := current.get():
+            pressure.notify(filename)
         stream.notify(filename)
 
     with (automation_session(project.root), ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cloud") as pool,
@@ -193,7 +196,7 @@ def run_pipeline(project, plan, stop, progress, meter):
         pipeline.update(state="running", detail="One batch ahead on local disk.")
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
-            for number, batch, retry in batch_attempts(batches):
+            for number, batch, retry in batch_attempts(batches, project.config["lite"].get("retry_groups", False)):
                 if cleanup.owner is not None and cleanup.future.done():
                     cleanup.join()
                 if stop.is_set() or finishing_batch(stop):

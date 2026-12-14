@@ -117,12 +117,12 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
                 context['cleaned'] = verified
 
 
-def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, list[dict]]:
+def refresh(project: object, plan: dict, *, on_verified=None, persist=True) -> tuple[dict, list[dict]]:
     """Persist completion only from the same source evidence used by Statistics."""
     from swotflow_lite import runner
     groups = runner.project_groups(project, plan)
-    represented, conflicts = runner.verified_source_evidence(project, groups)
     rows = runner.cloud_rows(project)
+    represented, conflicts = runner.verified_source_evidence(project, groups, rows=rows)
     if conflicts:
         raise ValueError("Conflicting source ownership in EE; retain files and review before continuing.")
     confirmed = set() if on_verified else None
@@ -148,7 +148,8 @@ def refresh(project: object, plan: dict, *, on_verified=None) -> tuple[dict, lis
             detail = ("All planned sources verified in EE." if state == "complete" else
                       "Check the updated EE verification status of the affected batches.")
             pipeline.update(state=state, detail=detail)
-    write_json(project.root/"00_logs/lite_plan.json", plan)
+    if persist:
+        write_json(project.root/"00_logs/lite_plan.json", plan)
     if on_verified:
         on_verified(confirmed)
     return represented, rows
@@ -165,7 +166,8 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
     context: dict = {"plan": plan}
     while not stop.is_set():
         reconcile(project, progress, context=context)
-        _, rows = refresh(project, plan, **watch)
+        # Each exit/wait branch saves both the evidence and scheduler status atomically.
+        _, rows = refresh(project, plan, persist=False, **watch)
         pending = active_batches(plan, rows) - ({current} if current else set())
         operations = [row for row in rows if row["state"] == "INGESTING" and row.get("operation")]
         polling = active_batches(plan, operations) & pending

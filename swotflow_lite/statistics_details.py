@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from itertools import chain
 import csv
 from datetime import date, datetime, timezone
+from functools import lru_cache
 import json
 from pathlib import Path
 import sqlite3
@@ -12,10 +13,12 @@ from typing import Any
 
 from swotflow.catalog.history import CatalogHistory, canonical_name, read_project_snapshot
 from swotflow.core.metadata import parse_swot_l2_hr_raster_metadata
+from swotflow.processing.mosaic import MosaicConfig, group_key
+from swotflow.verification.file_cache import content_signature
 from swotflow.project.insights import ProjectInsights, project_insights_snapshot
 from swotflow_lite.planner import science_identity
 from swotflow_lite.project import write_json
-from swotflow_lite.grouping import source_tile
+from swotflow_lite.grouping import EXACT, source_tile, input_groups
 from swotflow_lite.update_statistics import plan_identity, update_tables
 
 
@@ -32,7 +35,44 @@ def scope_matches(project: object, plan: dict) -> bool:
                 and plan.get("science") == science_identity(project.config))
 
 
-def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -> tuple[list, list]:
+class ReportSources:
+    """Parse names once per refresh. Leave grouping and file evidence to the engine."""
+
+    def __init__(self, names, grouping):
+        self.grouping = grouping
+        self.keys = {}
+        self.details = {}
+        exact = MosaicConfig(Path("."), Path("."), grouping_mode=EXACT)
+        selected = MosaicConfig(Path("."), Path("."), grouping_mode=grouping)
+        distinct = set()
+        shared = {}
+        for name in names:
+            parsed = parse_swot_l2_hr_raster_metadata(name, {})
+            if not parsed:
+                raise ValueError("Unrecognised original: " + name)
+            tile_key = group_key(parsed, exact)
+            distinct.add(tile_key)
+            key = tile_key if grouping == EXACT else group_key(parsed, selected)
+            self.keys[name] = shared.setdefault(key, key)
+            fields = parsed.fields
+            self.details[name] = (fields["coordinate_system"], fields["crid"], fields["product_counter"],
+                                  fields["range_beginning"], fields["range_ending"])
+        self.exact_count = len(distinct)
+
+    def tile(self, name):
+        return self.details[name][0] if name in self.details else source_tile(name)
+
+    def groups(self, expected):
+        # A previous update may cover a different scope. Always use that update's checksums.
+        if not expected.keys() <= self.keys.keys():
+            return input_groups(expected, self.grouping)
+        result = {}
+        for name, checksum in expected.items():
+            result.setdefault(self.keys[name], {})[name] = checksum
+        return result
+
+
+def period_rows(project: object, plan: dict, represented: dict, lineage: dict, *, index=None) -> tuple[list, list]:
     """Require every requested yearly catalogue window before colouring a tile complete."""
     scope = requested_scope(project.config)
     current = scope_matches(project, plan)
@@ -51,7 +91,7 @@ def period_rows(project: object, plan: dict, represented: dict, lineage: dict) -
             selected = set(batch["tiles"])
             parts = defaultdict(dict)
             for name, checksum in batch["expected"].items():
-                tile = source_tile(name)
+                tile = index.tile(name) if index is not None else source_tile(name)
                 if tile in selected:
                     parts[tile][name] = checksum
         else:
@@ -178,13 +218,14 @@ def cloud_table(rows: list[dict]) -> list[dict]:
             "cloud_deleted_at":row.get("deleted_at", ""), "manual_deleted_at":manual.get("deleted_at", ""),
             "last_release_at":row.get("last_release_at", ""), "released_generation":row.get("released_generation", ""),
             "manual_generation":manual.get("generation", ""), "generation":row.get("generation", ""),
-            "error":row.get("error", ""), "cleanup_error":row.get("cleanup_error", manual.get("cleanup_error", "")),
+            "error":row.get("error", ""), "cleanup_error":row.get("cleanup_error") or manual.get("cleanup_error", ""),
+            "grid_check_recorded":bool(row.get("grid_checked")),
             "source_count":len(row.get("receipt", {}).get("sources", {})),
             "valid_source_count":row.get("manifest", {}).get("properties", {}).get("swot_valid_source_count", "")})
     return result
 
 
-def input_rows(plan: dict, represented: dict, history: dict) -> list[dict]:
+def input_rows(plan: dict, represented: dict, history: dict, *, index=None) -> list[dict]:
     """Exact preferred source accounting; historical stage records are not pixel checks."""
     downloads = {canonical_name(r.get("file_name") or r.get("filename") or r.get("local_path", "")):r
                  for r in history["download_manifest"]}
@@ -196,18 +237,34 @@ def input_rows(plan: dict, represented: dict, history: dict) -> list[dict]:
             if filename in seen:
                 continue
             seen.add(filename)
-            parsed = parse_swot_l2_hr_raster_metadata(filename)
-            fields = parsed.fields if parsed else {}
+            if index is None:
+                parsed = parse_swot_l2_hr_raster_metadata(filename)
+                fields = parsed.fields if parsed else {}
+                tile = fields.get("coordinate_system", batch["tile"])
+                crid, counter = fields.get("crid",""), fields.get("product_counter","")
+                start, end = fields.get("range_beginning",""), fields.get("range_ending","")
+            else:
+                tile, crid, counter, start, end = index.details[filename]
             downloaded = downloads.get(canonical_name(filename), {})
             extracted = extracts.get(canonical_name(filename), {})
-            rows.append({"filename":filename, "tile":fields.get('coordinate_system',batch['tile']), "batch":batch["id"],
-                "crid":fields.get("crid", ""), "counter":fields.get("product_counter", ""),
-                "start":fields.get("range_beginning", ""), "end":fields.get("range_ending", ""),
+            rows.append({"filename":filename, "tile":tile, "batch":batch["id"],
+                "crid":crid, "counter":counter, "start":start, "end":end,
                 "ee_verified":represented.get(filename)==checksum, "checksum":checksum,
                 "download_status":downloaded.get("last_status", "not recorded"),
                 "downloaded_at":downloaded.get("last_downloaded", downloaded.get("downloaded_at", "")),
                 "extraction_status":extracted.get("status", "not recorded")})
     return rows
+
+
+def _read_stages(path):
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    return saved.get("started_at", ""), saved.get("stage_results", [])
+
+
+@lru_cache(maxsize=384)
+def _stage_history(path, signature):
+    # Display only. The controller always reads full checkpoints independently.
+    return _read_stages(path)
 
 
 def run_history(project: object, plan: dict) -> tuple[list, list]:
@@ -226,16 +283,27 @@ def run_history(project: object, plan: dict) -> tuple[list, list]:
                           "expected":len({k for b in version.get("batches", []) for k in b["expected"]})})
         for batch in version.get("batches", []):
             folder = batch.get("run_dir")
-            if not folder or folder in seen:
+            if not folder:
                 continue
-            seen.add(folder); path = Path(folder)/"automation_run.json"
-            # Old projects can refer to moved folders; never traverse outside this project.
-            if not path.resolve().is_relative_to(project.root.resolve()) or not path.is_file():
+            path = Path(folder)/"automation_run.json"
+            # Already-imported pre-0.20 archives can still reference a previous drive.
+            # Only use a known run suffix, never follow an external or arbitrary path.
+            if not path.is_relative_to(project.root):
+                parts = Path(folder).parts
+                if (len(parts) < 4 or parts[-4:-2] != ("00_logs", "lite_runs")
+                        or parts[-2] != batch["id"] or parts[-2] in {".", ".."}
+                        or parts[-1] not in {"grouped", "automatic", "prepare"}):
+                    continue
+                path = project.root.joinpath(*parts[-4:], "automation_run.json")
+            path = path.resolve()
+            if path in seen or not path.is_relative_to(project.root.resolve()) or not path.is_file():
                 continue
-            saved = json.loads(path.read_text(encoding="utf-8"))
-            for row in saved.get("stage_results", []):
+            seen.add(path)
+            signature = content_signature(path)
+            started, results = _stage_history(path, signature) if signature else _read_stages(path)
+            for row in results:
                 stages.append({"batch":batch["id"], "mode":batch.get("run_mode", ""),
-                               "run_started":saved.get("started_at", ""), **row})
+                               "run_started":started, **row})
     from swotflow.project.database import ProjectDatabase, database_path_for
     database = database_path_for(project.root / "00_logs/lite_cleanup.csv")
     if database.is_file():
@@ -245,10 +313,10 @@ def run_history(project: object, plan: dict) -> tuple[list, list]:
 
 
 def collect_details(project: object, plan: dict, represented: dict, lineage: dict,
-                    insights: Any, cloud: list[dict]) -> dict:
+                    insights: Any, cloud: list[dict], *, read_history=None, index=None) -> dict:
     """Build the full display off the UI thread, recording unavailable sections explicitly."""
     tables, definitions = engine_tables(insights)
-    tiles, windows = period_rows(project, plan, represented, lineage)
+    tiles, windows = period_rows(project, plan, represented, lineage, index=index)
     tables.update(tiles=tiles, years=windows, cloud=cloud_table(cloud),
                   collection_unknown=lineage.get("unresolved_assets", []), collection_conflicts=lineage.get("conflicts", []))
     warnings = [lineage["error"]] if lineage.get("error") else []
@@ -256,17 +324,17 @@ def collect_details(project: object, plan: dict, represented: dict, lineage: dic
         try:return job()
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             warnings.append(f"{label} unavailable: {exc}");return None
-    history = read_section("File history", lambda:read_project_snapshot(project.root))
+    history = read_section("File history", read_history or (lambda:read_project_snapshot(project.root)))
     if history is not None:
         tables.update(history)
-        tables["preferred_inputs"] = input_rows(plan, represented, history)
+        tables["preferred_inputs"] = input_rows(plan, represented, history, index=index)
     tables["nasa_searches"] = read_section("NASA search history", lambda:nasa_searches(project)) or []
     runs = read_section("Run history", lambda:run_history(project, plan))
     if runs:
         tables["plan_revisions"], tables["stage_history"] = runs
         tables["cleanup_history"] = [r for r in runs[1] if "cleanup" in r.get("stage", "").lower() or r.get("deleted_files", 0)]
         updates = read_section("Lite update summaries", lambda: update_tables(
-            project, plan, runs[0], tables["nasa_searches"], cloud, represented, lineage))
+            project, plan, runs[0], tables["nasa_searches"], cloud, represented, lineage, source_index=index))
         if updates:
             tables.update(updates)
     def register() -> dict:

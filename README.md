@@ -1,4 +1,12 @@
-# SWOTFlow Lite v0.19.2
+# SWOTFlow v0.20.0
+
+Build native 100 m water surface elevation and quality mosaics from NASA SWOT rasters, upload them to Earth Engine, and follow each source file through Statistics. **Home** offers Open project, New project and Import checkpoint. The launcher, project format and GitHub repository keep their Lite names for compatibility.
+
+**Already running v0.19.2?** You can finish the run on that version. At a convenient pause, wait for the worker to finish its stage, then use **Check for updates…** and reopen the same project. Keep the saved scope and destination and choose **Start / Resume**. A software upgrade alone requires no new catalogue plan. Keep a transferred project active on only one computer.
+
+**Statistics → Project integrity** shows expected groups, matching EE evidence, the recovery queue and pending Cloud cleanup. A stale inventory needs **Cloud → Sync EE / clean verified copies** to confirm current coverage. **Compare collections…** reads two EE inventories on request and compares their source digests. It never writes to either collection.
+
+The new grid check uses saved local metadata and the two EE band grids. There is no pixel download or raster comparison. Adaptive NASA downloads, another recovery attempt and accounting for other bucket users all start disabled. [When these options can help and what they cost](docs/batch-overlap.md#optional-controls-in-v0200)
 
 Use **Process → Authenticate NASA** to sign in directly in Lite. It can reconnect during a run with your session credentials. Select **Remember this NASA sign-in on this PC** to let future launches sign in automatically under your Windows account. The same dialog lets you forget the saved sign-in.
 

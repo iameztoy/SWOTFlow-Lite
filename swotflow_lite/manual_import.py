@@ -267,7 +267,7 @@ def manual_batch_status(worker: CloudUploader, plan: dict[str, Any]) -> dict[str
 
 def _cleanup_manual_source(worker: CloudUploader, row: dict[str, Any], adapter: Any) -> None:
     """Recheck EE immediately before deleting the exact accepted original."""
-    if row["state"] != "VERIFIED":
+    if row["state"] != "VERIFIED" or not worker.cloud.delete_after_verification:
         return
     worker.cleanup(row)
     source = row["manual_import"]
@@ -277,7 +277,7 @@ def _cleanup_manual_source(worker: CloudUploader, row: dict[str, Any], adapter: 
         asset = worker.transport.asset(row["asset_id"])
         if not asset:
             raise ValueError("Verified EE asset is no longer present; retain original source.")
-        worker.validate_asset(row, asset)
+        worker.validate_asset(row, asset, deleting=True)
     except ValueError as exc:
         row.update(state="BLOCKED", error=str(exc))
         source["cleanup_error"] = str(exc)

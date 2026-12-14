@@ -65,7 +65,7 @@ def local_mosaics(logs: Path, grouping: str) -> dict:
 
 
 def update_tables(project, plan: dict, revisions: list, searches: list,
-                  cloud: list, represented: dict, lineage: dict) -> dict:
+                  cloud: list, represented: dict, lineage: dict, *, source_index=None) -> dict:
     """Compare successive selections and show the latest saved outcome for their additions."""
     tables = {"update_summaries": [], "update_files": [], "update_mosaics": []}
     if not plan.get("scope"):
@@ -108,7 +108,9 @@ def update_tables(project, plan: dict, revisions: list, searches: list,
             for batch in saved["batches"]:
                 if changed.isdisjoint(batch["expected"]):
                     continue
-                for key, sources in input_groups(batch["expected"], grouping).items():
+                groups = (source_index.groups(batch["expected"]) if source_index is not None
+                          else input_groups(batch["expected"], grouping))
+                for key, sources in groups.items():
                     additions = sorted(changed.intersection(sources))
                     if not additions:
                         continue
@@ -157,7 +159,8 @@ def update_tables(project, plan: dict, revisions: list, searches: list,
                         summary["new_files_processed"] += int(reason == "New" and processed)
                         summary["revised_files"] += int(reason == "Revised checksum")
                         summary["returning_files"] += int(reason == "Returning")
-                        tables["update_files"].append({**common, "filename": n, "tile": source_tile(n),
+                        tile = source_index.tile(n) if source_index is not None else source_tile(n)
+                        tables["update_files"].append({**common, "filename": n, "tile": tile,
                             "change": reason, "processed": processed})
         tables["update_summaries"].append(summary)
         seen.update(selected)

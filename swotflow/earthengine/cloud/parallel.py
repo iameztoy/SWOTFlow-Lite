@@ -189,7 +189,7 @@ def run_parallel(worker, items, deadline):
                         break
                     index = 0
                     if stream is not None or worker.continue_transfers:
-                        free_bytes = worker.cloud.staging_limit_gib * 2**30 - worker.journal.live_bytes(worker.cloud.bucket)
+                        free_bytes = worker.cloud.staging_limit_gib * 2**30 - worker.staged_bytes()
                         # Keep a large TIFF on disk; a later ready group can fit in the meantime.
                         index = next((i for i, candidate in enumerate(remaining) if fits(candidate, free_bytes)), None)
                         if index is None:
@@ -197,7 +197,7 @@ def run_parallel(worker, items, deadline):
                             break
                     item = remaining[index]
                     old = worker.journal.get(item.asset_id)
-                    if (old is None or old["state"] in {"LOCAL_RETRY", "WAITING_CAP"}) and worker.journal.live_bytes(worker.cloud.bucket) + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
+                    if (old is None or old["state"] in {"LOCAL_RETRY", "WAITING_CAP"}) and worker.staged_bytes() + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
                         if not futures and not active:
                             worker.logger.warning(worker.staging_cap_message(item))
                         break

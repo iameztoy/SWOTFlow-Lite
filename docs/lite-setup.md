@@ -1,4 +1,6 @@
-# SWOTFlow Lite v0.14.3 — setup and workflow
+# SWOTFlow setup and workflow
+
+The Lite app displays **SWOTFlow** from v0.20.0 onward. Keep the existing launcher and project folder. Use **Home → Open project** to continue a saved run. [Optional performance settings and the new integrity tables](batch-overlap.md#optional-controls-in-v0200)
 
 ## Updating the application
 

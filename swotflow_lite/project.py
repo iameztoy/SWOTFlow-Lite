@@ -21,7 +21,7 @@ LITE_DEFAULTS = {"schema_version": 1, "batch_mosaics": 50, "batch_source_gib": 2
                  "mode": "prepare", "start_after_plan": False, "cleanup_intermediates": True, "cleanup_mosaics": True,
                  "overlap_ee_ingestion": False, "prepare_one_ahead": False, "max_pending_batches": 2,
                  "recover_staging": True, "process_verified_groups": True, "download_during_cleanup": False,
-                 "prepare_during_cleanup": False}
+                 "prepare_during_cleanup": False, "adaptive_downloads": False, "retry_groups": False}
 
 
 def cleanup_overlap_enabled(config: dict) -> bool:
@@ -46,7 +46,12 @@ def write_json(path: Path, payload: Any) -> None:
     """Atomically replace a checkpoint; partial writes cannot hide prior progress."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with checkpoint_text(path) as stream:
-        json.dump(payload, stream, indent=2, sort_keys=True)
+        if path.name == "lite_plan.json":
+            # The full selection can span hundreds of thousands of files.
+            # Keep deterministic key ordering and one atomic checkpoint.
+            stream.write(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+        else:
+            json.dump(payload, stream, indent=2, sort_keys=True)
 
 
 def defaults_path() -> Path:
@@ -111,6 +116,9 @@ def validate(config: dict, *, cloud: bool = False) -> None:
     if first > last or not normalize_utm_tiles(download.get("utm_tiles", [])):
         raise ValueError("Select UTM tiles and an increasing date range.")
     settings = config["lite"]
+    for key in ("adaptive_downloads", "retry_groups"):
+        if type(settings.get(key, False)) is not bool:
+            raise ValueError(f"{key} must be enabled or disabled.")
     if type(settings.get("overlap_ee_ingestion", False)) is not bool:
         raise ValueError("Prepare next batch must be enabled or disabled.")
     if type(settings.get("prepare_one_ahead", False)) is not bool:

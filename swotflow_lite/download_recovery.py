@@ -2,15 +2,22 @@
 from collections.abc import Iterator
 
 
-def batch_attempts(batches: list[dict]) -> Iterator[tuple[int, dict, bool]]:
+def batch_attempts(batches: list[dict], retry_groups=False) -> Iterator[tuple[int, dict, bool]]:
     """Keep normal batch order. Retry each deferred window at most once per invocation."""
+    def eligible(batch):
+        if batch["state"] == "download_pending":
+            return True
+        names = batch.get("unverified_sources")
+        return (retry_groups and batch["state"] in {"source_read_pending", "mosaic_pending"}
+                and bool(names) and set(names) <= batch["expected"].keys())
+
     deferred = []
     for number, batch in enumerate(batches, 1):
         yield number, batch, False
-        if batch["state"] == "download_pending":
+        if eligible(batch):
             deferred.append((number, batch))
     for number, batch in deferred:
-        if batch["state"] == "download_pending":
+        if eligible(batch):
             yield number, batch, True
 
 

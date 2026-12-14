@@ -69,7 +69,7 @@ def admit_interrupted_transfer(worker) -> None:
                 or not Path(row["local_file"]).resolve().is_relative_to(worker.config.input_folder.resolve())):
             continue
         extra = row["size"] if row.get("deleted_at") else 0
-        if row["size"] > cap or worker.journal.live_bytes(row["bucket"]) + extra > cap:
+        if row["size"] > cap or worker.staged_bytes() + extra > cap:
             continue
         if worker.ready_stream is not None and worker.ready_stream.cancelled:
             return

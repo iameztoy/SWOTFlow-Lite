@@ -14,6 +14,9 @@ from swotflow_lite.tile_selection import selection_geometry, country_reference, 
 
 GROUPS = {
     "Overview": {"metrics":"All totals", "stage_status_counts":"Stage outcomes"},
+    "Project integrity": {"integrity":"Integrity summary", "integrity_groups":"Planned groups and EE evidence",
+                          "recovery":"Recovery queue", "pending_cleanup":"Pending Cloud cleanup",
+                          "collection_comparison":"Compare with another collection"},
     "Tiles and dates": {"tiles":"Finished and pending tiles", "years":"Entire period by tile/year", "batches":"Processing batches", "zones":"Zone / hemisphere coverage",
                         "upload_qa_tile_rows":"Pipeline records by tile", "tile_counts":"Download/extraction records by tile", "date_counts":"Records by acquisition date"},
     "Files and lineage": {"preferred_inputs":"Preferred NASA inputs in plan", "download_gaps":"NASA inputs awaiting recovery", "download_manifest":"Every recorded download", "extract_manifest":"Every recorded extraction", "mosaic_lineage_rows":"Source-to-mosaic lineage"},
@@ -46,6 +49,8 @@ DEFAULT_NOTES = {
 }
 
 LEADING_COLUMNS = {
+    "recovery":("stage","state","action","filename","asset_id","detail"),
+    "pending_cleanup":("stage","bytes","asset_id","detail","action"),
     "tiles":("tile","state","expected","verified","pending","years_checked","years_requested","start","end"),
     "years":("tile","year","state","expected","verified","pending","catalogue_checked","start","end"),
     "batches":("order","tile","start","end","processing_window","state","mosaics","ee_ingesting_mosaics",
@@ -86,6 +91,7 @@ class StatisticsPanel(ttk.Frame):
         self.summary_label = ttk.Label(self, textvariable=self.summary, font=("Segoe UI",10,"bold"), wraplength=950)
         self.summary_label.grid(row=0,column=0,sticky="ew",pady=(0,5))
         actions=ttk.Frame(self);actions.grid(row=1,column=0,sticky="ew",pady=4)
+        self.actions = actions
         ttk.Button(actions,text="Refresh Statistics",command=refresh).pack(side="left")
         ttk.Button(actions,text="Status map / plots",command=self.open_map).pack(side="left",padx=5)
         ttk.Button(actions,text="Export all tables",command=export).pack(side="left")
@@ -142,6 +148,9 @@ class StatisticsPanel(ttk.Frame):
         self.result={};self.summary.set(message);self.select_table()
 
     def render(self,result: dict) -> None:
+        if "collection_comparison" in self.result.get("tables", {}):
+            for section in ("tables", "definitions"):
+                result.setdefault(section, {})["collection_comparison"] = self.result[section]["collection_comparison"]
         if self.result.get("selected_scan"):
             result["selected_scan"]=self.result["selected_scan"]
             result["nasa_version_comparison"]=self.result.get("nasa_version_comparison",{})
@@ -158,8 +167,19 @@ class StatisticsPanel(ttk.Frame):
               f"Scope: {scope.get('start','')} to {scope.get('end','')} · Updated {stamp} · "
               f"EE inventory: {inventory.get('status','not checked')} ({inventory.get('checked_at','') or 'not checked'})")
         if not result.get("scope_matches"):text+="\nScope changed or not planned: refresh Catalogue / plan."
+        if result.get("integrity"):
+            text += " · Project integrity " + result["integrity"]["Project integrity"]
         if result.get("warnings"):text+="\n"+"; ".join(result["warnings"])
         self.summary.set(text);self.select_table(reset=False)
+
+    def show_comparison(self, result):
+        rows, note = result
+        self.result.setdefault("tables", {})["collection_comparison"] = rows
+        self.result.setdefault("definitions", {})["collection_comparison"] = note
+        self.group.set("Project integrity")
+        self.group_changed()
+        self.view.set(GROUPS[self.group.get()]["collection_comparison"])
+        self.select_table()
 
     def group_changed(self) -> None:
         self.view_combo.configure(values=list(GROUPS[self.group.get()].values()))

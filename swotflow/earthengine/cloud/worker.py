@@ -14,6 +14,7 @@ from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
 from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest, utc_now
 from swotflow.consolidation.core import snapshot_asset
+from swotflow.verification.grid import expected_grid, check_grid
 from swotflow.core.metadata import (
     compact_mosaic_asset_stem, ranged_mosaic_asset_stem, split_mosaic_count,
     validate_ee_asset_path, EE_ASSET_COMPONENT_LIMIT,
@@ -47,6 +48,8 @@ class CloudUploader(EarthEngineUIUploader):
         self._membership = None
         self._inventory_source_owners = {}
         self._cleanup_retries = {}
+        self._legacy_grids = None
+        self._shared_usage = None
         self.prepared_files = None
         self.ready_stream = None
         self._stream_asset_paths = {}
@@ -92,18 +95,36 @@ class CloudUploader(EarthEngineUIUploader):
         for asset in (self.ee_existing_asset_ids | self.ee_operations_by_asset.keys()
                       | self.report.rows.keys() | self._journal_asset_ids):
             self.index_counted_name(asset)
+        # Recheck the historical inventory using one consistent veto snapshot.
+        # New ingestions and deletions still read their individual latest event.
+        vetoes = self.store.cloud_receipts() if any(r["state"] == "VERIFIED" for r in rows) else {}
         for row in rows:
             if row["state"] == "VERIFIED":
                 asset = getattr(self, "_verified_inventory", {}).get(row["asset_id"])
                 try:
                     if asset is None:
                         raise ValueError("Previously verified EE asset is absent from the current inventory. Explicit recovery/replacement review required.")
-                    self.validate_asset(row, asset)
+                    self.validate_asset(row, asset, prior=vetoes.get(row["asset_id"], {}))
                 except ValueError as exc:
                     row.update(state="BLOCKED", error=str(exc)); self.save(row)
 
     def rows(self, pending_only=False):
         return self.journal.rows(self.config.destination_parent, PENDING if pending_only else None)
+
+    def staged_bytes(self):
+        """Combine foreign live bytes with local reservations without counting a generation twice."""
+        own = self.journal.live_bytes(self.cloud.bucket)
+        if not self.cloud.shared_bucket:
+            return own
+        now = time.monotonic()
+        if self._shared_usage is None or now >= self._shared_usage[0]:
+            objects = self.transport.object_sizes()
+            for row in self.journal.reservations(self.cloud.bucket):
+                key = (row["object"], str(row.get("generation")))
+                if objects.get(key) == row["size"]:
+                    del objects[key]
+            self._shared_usage = (now + 30, sum(objects.values()))
+        return own + self._shared_usage[1]
 
     def check_membership(self, asset, sources, path, proof=None):
         if self.config.lite_project:
@@ -159,6 +180,10 @@ class CloudUploader(EarthEngineUIUploader):
             self.store.record_ingestion({**row["receipt"], "phase": "rejected",
                                          "rejected_at": utc(), "reason": row.get("error", "")})
         self.journal.put(row)
+        if self.config.lite_project:
+            from swotflow_lite.adaptive import current
+            if pressure := current.get():
+                pressure.staged(row)
         if self._membership is not None:
             self._membership.remember(row)
         self._journal_asset_ids.add(row["asset_id"])
@@ -209,7 +234,7 @@ class CloudUploader(EarthEngineUIUploader):
                 existing.update(last_retry_batch=retry_batch,
                                 interbatch_rounds=existing.get("interbatch_rounds", 0) + 1)
             if existing["state"] == "WAITING_CAP":
-                if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
+                if self.staged_bytes() + existing["size"] > self.cloud.staging_limit_gib * 2**30:
                     return existing
                 existing.update(state="PREPARED", error="", local_file=str(item.local_file))
                 self.save(existing)
@@ -222,7 +247,7 @@ class CloudUploader(EarthEngineUIUploader):
                 self.save(existing)
             elif existing["state"] == "LOCAL_RETRY":
                 # The earlier generation was released. Re-admit it under today's cap.
-                if self.journal.live_bytes(self.cloud.bucket) + existing["size"] > self.cloud.staging_limit_gib * 2**30:
+                if self.staged_bytes() + existing["size"] > self.cloud.staging_limit_gib * 2**30:
                     return existing
                 unsent_transfer = (existing.get("release_from") == "TRANSFER_RETRY"
                                    and not existing.get("submitted_at") and not existing.get("operation"))
@@ -245,7 +270,11 @@ class CloudUploader(EarthEngineUIUploader):
         sha, md5 = file_checksums(item.local_file)
         if sha != proof["sha256"]:
             raise ValueError("Mosaic changed while preparing Cloud upload.")
+        grid = expected_grid(proof.get("grid")) if self.config.lite_project else None
         receipt = self.store.prepare_ingestion(item.asset_id, proof)
+        if grid:
+            # Private receipt only. Do not change published properties or the TIFF.
+            receipt["native_grid"] = grid
         item.ingestion_revision = receipt
         row = {"asset_id": item.asset_id, "collection": self.config.destination_parent, "owner": self.owner,
                "local_file": str(item.local_file), "sha256": sha, "md5": md5, "size": item.local_file.stat().st_size,
@@ -271,13 +300,38 @@ class CloudUploader(EarthEngineUIUploader):
         self.save(row)
         return row
 
-    def validate_asset(self, row, asset):
+    def local_grid(self, row):
+        receipt = row["receipt"]
+        if "native_grid" in receipt:
+            return receipt["native_grid"]
+        if not self.config.lite_project:
+            return None
+        # v0.19 and earlier already retained the grid in the mosaic ledger.
+        # Load just mosaic records once for the inventory, even after local cleanup.
+        if self._legacy_grids is None:
+            grids = {}
+            if self.store.path.exists():
+                with self.store.connection() as db:
+                    for record in db.execute("SELECT payload FROM artifacts WHERE stage='mosaic' ORDER BY seq"):
+                        proof = json.loads(record[0])
+                        grids[(proof["sha256"], digest(proof["sources"]))] = proof.get("grid")
+            self._legacy_grids = grids
+        return expected_grid(self._legacy_grids.get((row["sha256"], digest(receipt["sources"]))))
+
+    def validate_asset(self, row, asset, *, prior=None, deleting=False):
         self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"])
         expected = submitted_manifest(row)
         if asset.get("id", asset.get("name")) != row["asset_id"]:
             raise ValueError("EE returned a different asset identity.")
         if asset.get("type") != "IMAGE" or [b.get("id") for b in asset.get("bands", [])] != ["b1", "b2"]:
             raise ValueError("EE asset is not the expected two-band image.")
+        grid = self.local_grid(row)
+        if deleting and self.config.lite_project and not grid and any(b.get("grid") for b in asset["bands"]):
+            raise ValueError("No matching local grid record. Keep the staging copy for review.")
+        check_grid(grid, asset)
+        # A manual batch signs the original receipt. Never mutate old receipts.
+        if grid:
+            row["grid_checked"] = True
         actual = asset.get("properties", {})
         if (any(actual.get(k) != v for k, v in expected["properties"].items()) or
                 any(isinstance(actual.get(k), bool) for k in ORBIT_PROPERTIES if k in expected["properties"])):
@@ -285,7 +339,7 @@ class CloudUploader(EarthEngineUIUploader):
         for field in ("startTime", "endTime"):
             if field in expected and (not asset.get(field) or timestamp(asset[field]) != timestamp(expected[field])):
                 raise ValueError("EE acquisition time differs from the ingestion manifest.")
-        previous = self.store.latest_asset_event("cloud", row["asset_id"])
+        previous = self.store.latest_asset_event("cloud", row["asset_id"]) if prior is None else prior
         if previous.get("passed") is False and previous.get("asset_fingerprint") == digest(snapshot_asset(asset)):
             raise ValueError("An independent pixel check failed for this EE revision; retain it for review.")
 
@@ -365,7 +419,7 @@ class CloudUploader(EarthEngineUIUploader):
             asset = self.transport.asset(row["asset_id"])
             if not asset:
                 raise ValueError("EE asset no longer present; retain staging copy.")
-            self.validate_asset(row, asset)
+            self.validate_asset(row, asset, deleting=True)
             self.transport.delete(row)
             row.update(deleted_at=utc(), cleanup_error="")
             self.save(row)
@@ -553,7 +607,7 @@ class CloudUploader(EarthEngineUIUploader):
                 item = remaining[0]
                 old = self.journal.get(item.asset_id)
                 size = item.local_file.stat().st_size
-                if (old and old["state"] != "LOCAL_RETRY") or self.journal.live_bytes(self.cloud.bucket) + size <= self.cloud.staging_limit_gib * 2**30:
+                if (old and old["state"] not in {"LOCAL_RETRY", "WAITING_CAP"}) or self.staged_bytes() + size <= self.cloud.staging_limit_gib * 2**30:
                     remaining.pop(0)
                     row = self.prepare(item)
                     if row["state"] in {"VERIFIED", "BLOCKED", "INGESTING"}:
@@ -616,6 +670,11 @@ class CloudUploader(EarthEngineUIUploader):
         failed = any(r["state"] in {"FAILED", "BLOCKED", "LOCAL_RETRY", "RELEASING_STAGING"} or r.get("error")
                      for r in scoped_rows if not independent_upload(r))
         pending = any(r["state"] in PENDING for r in rows)
+        if self.config.lite_project:
+            from swotflow_lite.integrity import cleanup_queue, cleanup_message
+            held = cleanup_queue(rows, self.cloud.delete_after_verification)
+            if held:
+                self.logger.warning(cleanup_message(held))
         self.logger.info("Cloud queue: %s verified, %s pending, %s failed/blocked. Local cleanup remains a separate option.",
             sum(r["state"] == "VERIFIED" for r in rows), sum(r["state"] in PENDING for r in rows),
             sum(r["state"] in {"FAILED", "BLOCKED"} for r in rows))

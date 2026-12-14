@@ -31,13 +31,13 @@ def verified_sources(project: object, groups=None) -> dict[str, dict]:
     return verified_source_evidence(project, groups)[0]
 
 
-def verified_source_evidence(project: object, groups=None) -> tuple[dict[str, dict], list[dict]]:
+def verified_source_evidence(project: object, groups=None, *, rows=None) -> tuple[dict[str, dict], list[dict]]:
     """Reject duplicate acquisition ownership instead of hiding it in a dictionary."""
     from swotflow.core.metadata import product_identity_key
     represented: dict[str, dict] = {}
     owners: dict[str, list] = {}
     conflicts = []
-    for row in cloud_rows(project):
+    for row in (cloud_rows(project) if rows is None else rows):
         if row["state"] == "VERIFIED":
             sources = row["receipt"]["sources"]
             if groups is not None and groups.matches(sources) is False:
@@ -271,14 +271,16 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     with automatic_reconnect(stop if automatic else None, progress), operation, on_run_exit(project, automatic, plan, stop, progress):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
-            return run_pipeline(project, plan, stop, progress, meter)
+            from swotflow_lite.adaptive import schedule
+            with schedule(config, progress):
+                return run_pipeline(project, plan, stop, progress, meter)
         if any(b.get("cleanup_pending") for b in plan["batches"]):
             from swotflow_lite.deferred_cleanup import BatchCleanup
             with automation_lock(project.root):
                 BatchCleanup(project, plan, stop, progress, None).recover()
         if automatic:
             sync_and_cleanup(project, progress)
-        for batch_number, batch, retry in batch_attempts(plan["batches"]):
+        for batch_number, batch, retry in batch_attempts(plan["batches"], config["lite"].get("retry_groups", False)):
             if finishing_batch(stop):
                 break
             if stop.is_set():
@@ -372,8 +374,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 elif state.errors or not state.preflight_ok or any(b.get("status") not in {"complete", "upload_pending"} for b in state.year_batches):
                     batch.update(state="attention", detail="; ".join(state.errors) or "A stage requires review; records and files retained.")
                 elif automatic:
-                    represented = verified_sources(project, groups)
                     rows = cloud_rows(project)
+                    represented = verified_source_evidence(project, groups, rows=rows)[0]
                     outcome = overlap.observed_batch_checkpoint(batch, batch_verified(batch, represented), represented,
                             overlap.submitted_sources(rows, groups), overlap.active_batches(plan, rows),
                             overlap.deferred_sources(rows, groups))

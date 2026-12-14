@@ -134,6 +134,17 @@ def ingestion_cleanup_matches(proof: dict, active: dict, uploads: dict) -> bool:
     """
     if not source_proof_matches(proof, active):
         return False
+    # Also protect imports and older receipts first confirmed before grid checks.
+    evidence = active[next(iter(proof["sources"]))]
+    if evidence.get("evidence") == CONFIRMED_INGESTION:
+        from swotflow.verification.grid import check_grid, expected_grid
+        try:
+            grid = expected_grid(proof.get("grid"))
+            if grid is None and any(b.get("grid") for b in evidence.get("bands", ())):
+                return False
+            check_grid(grid, evidence)
+        except (ValueError, TypeError, AttributeError):
+            return False
     if any(active[n].get("local_sha256") != proof["sha256"] or
            active[n].get("auxiliary_hashes", {}) != proof.get("auxiliary_hashes", {})
            for n in proof["sources"]):

@@ -26,6 +26,7 @@ class CloudConfig:
     concurrent_uploads: int = 1
     auth_mode: str = "browser"
     numeric_orbit_ids: bool = False
+    shared_bucket: bool = False
 
     @classmethod
     def from_dict(cls, data):
@@ -38,9 +39,11 @@ class CloudConfig:
                    str(values.get("prefix", "swotflow-staging")).strip().strip("/"),
                    float(values.get("staging_limit_gib", 50)), bool(values.get("delete_after_verification", True)),
                    int(values.get("chunk_mib", 16)), int(values.get("concurrent_uploads", 1)),
-                   str(mode), values.get("numeric_orbit_ids", False))
+                   str(mode), values.get("numeric_orbit_ids", False), values.get("shared_bucket", False))
 
     def validate(self):
+        if type(self.shared_bucket) is not bool:
+            raise ValueError("Shared bucket accounting must be enabled or disabled.")
         if type(self.numeric_orbit_ids) is not bool:
             raise ValueError("Numeric Earth Engine cycle and pass IDs must be enabled or disabled.")
         if self.auth_mode != "browser":

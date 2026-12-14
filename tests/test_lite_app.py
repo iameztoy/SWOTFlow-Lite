@@ -376,7 +376,7 @@ class LiteAppTests(unittest.TestCase):
         self.app.apply(restored)
         self.assertEqual(WINDOWS[self.app.vars['zone_window'].get()],'half_month')
         self.assertEqual([self.app.notebook.tab(t, "text") for t in self.app.notebook.tabs()],
-                         ["Project", "Process", "Cloud", "Statistics"])
+                         ["Home", "Project", "Process", "Cloud", "Statistics"])
 
     def test_existing_plan_locks_grouping_and_keeps_window_setting(self):
         from swotflow_lite.grouping import EXACT, HEMISPHERE, LABELS
@@ -402,6 +402,33 @@ class LiteAppTests(unittest.TestCase):
         self.assertTrue(self.app.overlap_ee.get())
         self.assertEqual(self.app.vars["max_pending_batches"].get(), "3")
         self.assertEqual(self.app.pending_options.winfo_manager(), "grid")
+
+    def test_optional_controls_round_trip_and_keep_existing_limits(self):
+        controls = (self.app.adaptive_downloads, self.app.retry_groups, self.app.shared_bucket)
+        self.assertFalse(any(c.get() for c in controls))
+        fields = ("staging_gib", "download_threads", "transfers", "ingestions")
+        before = {name: float(self.app.vars[name].get()) for name in fields}
+        self.assertFalse(self.app.adaptive_control.winfo_manager())
+        self.app.mode.set("automatic")
+        self.app.prepare_ahead.set(True)
+        self.assertEqual(self.app.adaptive_control.winfo_manager(), "grid")
+        for control in controls:
+            control.set(True)
+        self.assertTrue(self.app.save())
+        self.app.apply(model.open_project(self.project.root))
+        self.assertTrue(all(c.get() for c in controls))
+        self.assertEqual({name:float(self.app.vars[name].get()) for name in fields}, before)
+        self.app.group_pipeline.set(False)
+        self.assertFalse(self.app.adaptive_control.winfo_manager())
+
+    def test_read_only_comparison_survives_local_refresh_and_clears_on_switch(self):
+        panel = self.app.statistics_panel
+        rows = [dict(asset="a", other_asset="b", match="Same sources")]
+        panel.show_comparison((rows, "Explicit check"))
+        panel.render({"tables":{}, "definitions":{}})
+        self.assertEqual(panel.result["tables"]["collection_comparison"], rows)
+        panel.clear()
+        self.assertFalse(panel.result)
 
     def test_one_ahead_is_optional_and_round_trips_without_replanning(self):
         self.assertFalse(self.app.prepare_ahead.get())
