@@ -2,7 +2,7 @@
 
 Build **100 m water surface elevation mosaics** from NASA’s SWOT observations of rivers, lakes and reservoirs. Save GeoTIFFs for your GIS or publish a time series to **Google Earth Engine**.
 
-**[Download v0.21.0 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.21.0.zip)** · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
+**[Download v0.22.0 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.22.0.zip)** · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
 
 <p align="center">
   <img src="docs/swotflow-home.png" width="760" alt="SWOTFlow Home on Windows. A satellite scans a winding river at sunset. Open an existing project, create one or import a checkpoint.">
@@ -18,9 +18,9 @@ Choose tiles on the map and set a date range. SWOTFlow checks each input, preser
 2. Run `.\Setup_SWOTFlow_Lite.ps1` once. Open `Start_SWOTFlow_Lite.cmd` to launch the app.
 3. Choose **New project** and save your data outside the app folder. [Plan your first run](docs/lite-setup.md#project-and-plan) or [configure Earth Engine uploads](docs/cloud-upload-setup.md).
 
-## New in [v0.21.0](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.21.0)
+## New in [v0.22.0](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.22.0)
 
-Turn on [Unattended recovery](docs/lite-setup.md#unattended-recovery) to retry temporary NASA outages automatically. Independent mosaics can continue while Statistics tracks the files still needed.
+[Reuse project settings](docs/lite-setup.md#reuse-project-settings) from the **Project** tab. Start a fresh project with the same tiles, dates, processing options and Cloud settings. Review the destination before you import.
 
 ---
 

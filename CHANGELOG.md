@@ -1,5 +1,11 @@
 # Release history
 
+## 0.22.0 - 15 December 2026
+
+- **Project → Export settings…** saves the current choices to a small JSON file. **Import settings…** opens a preview where you can choose a fresh project folder and review the GDAL path, Earth Engine collection and automatic start option.
+- Settings include the selected UTM tiles, dates, processing and cleanup options, worker counts, storage limits and Cloud configuration. The new project gets its own folders, records and Statistics. Credentials, files, tasks and processing history stay out of the template.
+- Existing project transfers and Resume still use their original checkpoints. See [Reuse project settings](docs/lite-setup.md#reuse-project-settings).
+
 ## 0.21.0 - 15 December 2026
 
 - **Process → Unattended recovery** is optional and starts off. It retries temporary NASA catalogue and transfer failures after 1, 5, 15 and 30 minutes, then hourly while the app stays open. It respects server delays and limits requests during a sustained outage.

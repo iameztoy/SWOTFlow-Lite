@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 and v0.20.0 can use their saved plans in v0.21.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2, v0.20.0 and v0.21.0 can use their saved plans in v0.22.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -81,6 +81,17 @@ The plan records candidates from both NASA catalogues and the processing version
 The NASA sign-in normally lasts for this app session. For unattended restarts, select **Remember this NASA sign-in on this PC**. Windows protects the credentials for your Windows account and stores them outside the project. Set this up separately on each computer. **Forget saved NASA sign-in** removes the saved copy while allowing the active session to finish.
 
 SWOTFlow can reconnect after a temporary outage. **Process** shows the next attempt and **Stop after current stage** ends the wait. If NASA rejects a password, use **Authenticate NASA** again. If Google rejects a saved authorization, use **Cloud → Sign in with Google**. Verified originals and existing mosaics remain available to Resume. An incomplete group waits for recovery while other complete groups can proceed.
+
+### Reuse project settings
+
+Use this to **start a new project** with familiar settings. To continue work with existing files and Statistics, use **Open project** or **Export for another computer** and **Import project checkpoint**.
+
+1. Open the source project. In **Project**, choose **Export settings…** and save the JSON outside your project folder. This takes the current form values, including edits, without saving changes to the source project.
+2. Choose **Project → Import settings…** and open the JSON. Choose an empty folder outside other projects, or use a newly created, unused project. A folder with a plan, recorded work or data is protected.
+3. Check this computer’s GDAL Python path and the Earth Engine collection. You can edit both in the preview. Use an empty collection for a fresh run. Check whether you want automatic start after planning, then click **Import settings**.
+4. Review the tiles, dates, grouping, compression, processing limits, workers, recovery, cleanup and Cloud settings. Sign in as needed and run **Catalogue / plan** when ready. Import alone starts no downloads or uploads.
+
+The original path is a reference. SWOTFlow creates fresh download, extraction, mosaic and log paths under the new folder, with independent Statistics. The JSON includes local paths, bucket and project identifiers. Keep it private and use only trusted templates. It excludes sign-ins, data, manual upload plans, task IDs and processing history.
 
 ### Unattended recovery
 

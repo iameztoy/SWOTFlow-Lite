@@ -10,6 +10,7 @@ For a first run, try one tile and a short date range. Review the catalogue and p
 | --- | --- |
 | Install SWOTFlow or update a previous Lite installation | [Windows setup](lite-setup.md#first-installation) · [Update an existing installation](lite-setup.md#updating-the-application) |
 | Select an area, dates and NASA inputs | [Create a plan](lite-setup.md#project-and-plan) · [Choose tiles on the map](lite-setup.md#selecting-your-tiles) |
+| Start over with the same settings | [Export and import settings](lite-setup.md#reuse-project-settings) |
 | Combine bands in one UTM zone | [Grouping by hemisphere](lite-setup.md#optional-native-zonehemisphere-mosaics) · [Preparation windows](lite-setup.md#zone-processing-in-the-process-tab) |
 | Understand the output files | [Mosaic names and source counts](lite-setup.md#reading-a-mosaic-filename) · [Lossless compression](mosaic-compression.md) |
 | Manage disk space and processing speed | [Storage and cleanup](lite-setup.md#storage-and-cleanup) · [Batches and workers](batch-overlap.md) |

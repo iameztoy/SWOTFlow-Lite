@@ -116,6 +116,17 @@ def validate(config: dict, *, cloud: bool = False) -> None:
     last = validate_date_text(download.get("end_date", ""), "End date")
     if first > last or not normalize_utm_tiles(download.get("utm_tiles", [])):
         raise ValueError("Select UTM tiles and an increasing date range.")
+    validate_options(config)
+    if not Path(config["gdal"]["python"]).is_file():
+        raise ValueError("Select the Python executable in your GDAL environment.")
+    if cloud:
+        CloudConfig.from_dict(config["cloud_upload"]).validate()
+        if not config.get("destination_parent", "").startswith("projects/"):
+            raise ValueError("Enter the full Earth Engine ImageCollection ID.")
+
+
+def validate_options(config: dict) -> None:
+    """Validate reusable processing options without touching any local or remote paths."""
     settings = config["lite"]
     for key in ("adaptive_downloads", "retry_groups", "unattended_recovery"):
         if type(settings.get(key, False)) is not bool:
@@ -153,9 +164,3 @@ def validate(config: dict, *, cloud: bool = False) -> None:
         raise ValueError("Select Prepare locally or Fully automatic.")
     if config["extract"].get("target_crs_mode") != "original" or config["mosaic"].get("grouping_mode") not in {"utm_zone", "utm_zone_hemisphere"}:
         raise ValueError("Lite supports original 100 m grids: exact tiles or UTM zone/hemisphere groups.")
-    if not Path(config["gdal"]["python"]).is_file():
-        raise ValueError("Select the Python executable in your GDAL environment.")
-    if cloud:
-        CloudConfig.from_dict(config["cloud_upload"]).validate()
-        if not config.get("destination_parent", "").startswith("projects/"):
-            raise ValueError("Enter the full Earth Engine ImageCollection ID.")

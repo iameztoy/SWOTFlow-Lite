@@ -103,6 +103,8 @@ class LiteApp:
         actions.pack(anchor="w")
         self.button(actions,"New project",self.new); self.button(actions,"Open project",self.open)
         self.button(actions,"Save settings",self.save)
+        from swotflow_lite.settings_ui import SettingsControls
+        self.settings_files = SettingsControls(self, project_buttons)
         from swotflow_lite.portable_ui import TransferControls
         transfers = ttk.Frame(project_buttons)
         transfers.pack(anchor="w", pady=(5, 0))
@@ -536,63 +538,68 @@ class LiteApp:
         self.stats_generation+=1;self.statistics_panel.clear()
         if self.auto_statistics:self.refresh_statistics()
 
+    def settings_from_controls(self, *, for_template: bool = False) -> dict:
+        """Read the visible settings, including edits, without saving a project."""
+        c=deepcopy(self.project.config);v={k:x.get().strip() for k,x in self.vars.items()}
+        grouping=LABELS[v['grouping']]
+        if not for_template and grouping!=c['mosaic'].get('grouping_mode',EXACT) and (self.project.root/'00_logs/lite_plan.json').exists():
+            raise ValueError('Choose mosaic grouping before the first Catalogue / plan. Use a separate project and collection to change an existing planned workflow; its history remains unchanged.')
+        c['mosaic']['grouping_mode']=grouping
+        c['mosaic']['compression']=COMPRESSION_LABELS[v['compression']]
+        c["download"].update(utm_tiles=normalize_utm_tiles(v["tiles"]),start_date=v["start"],end_date=v["end"],threads=int(v["download_threads"]),batch_size=int(v["download_batch"]))
+        c["extract"]["workers"]=int(v["extract_workers"]);c["mosaic"]["workers"]=int(v["mosaic_workers"])
+        c["gdal"]["python"]=v["gdal"];c["destination_parent"]=v["destination"]
+        if not for_template and c["destination_parent"] != self.project.config.get("destination_parent"):
+            plan_path = self.project.root / "00_logs" / "lite_plan.json"
+            if plan_path.is_file():
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                if plan.get("science") != planner.science_identity(c):
+                    raise ValueError("This project already has a catalogue plan for another Earth Engine collection. "
+                                     "Keep its original destination to Resume, or create a separate Lite project "
+                                     "and choose the new collection before Catalogue / plan.")
+        c["cloud_upload"]["auth_mode"] = "browser"
+        c["cloud_upload"]["numeric_orbit_ids"] = self.numeric_orbit_ids.get()
+        if self.shared_bucket.get() or "shared_bucket" in c["cloud_upload"]:
+            c["cloud_upload"]["shared_bucket"] = self.shared_bucket.get()
+        c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
+        c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
+        c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
+        c["lite"]["start_after_plan"] = self.start_after_plan.get()
+        c["lite"]["retry_groups"] = self.retry_groups.get()
+        c["lite"]["unattended_recovery"] = self.unattended_recovery.get()
+        c["lite"]["adaptive_downloads"] = self.adaptive_downloads.get()
+        c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
+        c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
+        c["lite"]["prepare_during_cleanup"] = self.prepare_cleanup.get()
+        c["lite"]["process_verified_groups"] = self.group_pipeline.get()
+        c["lite"]["recover_staging"] = self.recover_staging.get()
+        c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
+        from swotflow_lite.overlap import completion_mode, enabled
+        c["upload"]["completion_mode"] = completion_mode(c)
+        try:
+            pending = int(v["max_pending_batches"])
+            if not 1 <= pending <= 8:
+                raise ValueError
+        except ValueError:
+            if enabled(c):
+                raise ValueError("Maximum unfinished ingestion batches must be a whole number between 1 and 8.") from None
+            # A hidden, unfinished edit must not block a sequential or prepare-only run.
+            pending = self.project.config["lite"].get("max_pending_batches", 2)
+        c["lite"]["max_pending_batches"] = pending
+        if not 1 <= c['cloud_upload']['concurrent_uploads'] <= 16:
+            raise ValueError('Concurrent Cloud transfers must be between 1 and 16.')
+        if any(value < 1 for value in (c['download']['threads'],c['download']['batch_size'],c['extract']['workers'],c['mosaic']['workers'])):
+            raise ValueError('Download, extraction and mosaic worker counts and network batch size must be positive.')
+        for k in ("batch_source_gib","max_prepared_gib","min_free_gib"):c["lite"][k]=float(v[k])
+        c["cleanup"].update(mosaics_enabled=self.mosaic_cleanup.get(),mosaic_policy="confirmed_ingestion")
+        return c
+
     def save(self) -> bool:
-        """Save editable controls; none affect an already running worker."""
+        """Save editable controls without changing the running worker."""
         if not self.project:return False
         try:
-            c=deepcopy(self.project.config);v={k:x.get().strip() for k,x in self.vars.items()}
-            grouping=LABELS[v['grouping']]
-            if grouping!=c['mosaic'].get('grouping_mode',EXACT) and (self.project.root/'00_logs/lite_plan.json').exists():
-                raise ValueError('Choose mosaic grouping before the first Catalogue / plan. Use a separate project and collection to change an existing planned workflow; its history remains unchanged.')
-            c['mosaic']['grouping_mode']=grouping
-            c['mosaic']['compression']=COMPRESSION_LABELS[v['compression']]
-            c["download"].update(utm_tiles=normalize_utm_tiles(v["tiles"]),start_date=v["start"],end_date=v["end"],threads=int(v["download_threads"]),batch_size=int(v["download_batch"]))
-            c["extract"]["workers"]=int(v["extract_workers"]);c["mosaic"]["workers"]=int(v["mosaic_workers"])
-            c["gdal"]["python"]=v["gdal"];c["destination_parent"]=v["destination"]
-            if c["destination_parent"] != self.project.config.get("destination_parent"):
-                plan_path = self.project.root / "00_logs" / "lite_plan.json"
-                if plan_path.is_file():
-                    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-                    if plan.get("science") != planner.science_identity(c):
-                        raise ValueError("This project already has a catalogue plan for another Earth Engine collection. "
-                                         "Keep its original destination to Resume, or create a separate Lite project "
-                                         "and choose the new collection before Catalogue / plan.")
-            c["cloud_upload"]["auth_mode"] = "browser"
-            c["cloud_upload"]["numeric_orbit_ids"] = self.numeric_orbit_ids.get()
-            if self.shared_bucket.get() or "shared_bucket" in c["cloud_upload"]:
-                c["cloud_upload"]["shared_bucket"] = self.shared_bucket.get()
-            c["cloud_upload"].update(project=v["cloud_project"],bucket=v["bucket"],prefix=v["prefix"],concurrent_uploads=int(v["transfers"]),staging_limit_gib=float(v["staging_gib"]),delete_after_verification=self.cloud_cleanup.get())
-            c["upload"].update(backend="gcs",max_active_ingestions=int(v["ingestions"]),completion_mode="wait_for_ee")
-            c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
-            c["lite"]["start_after_plan"] = self.start_after_plan.get()
-            c["lite"]["retry_groups"] = self.retry_groups.get()
-            c["lite"]["unattended_recovery"] = self.unattended_recovery.get()
-            c["lite"]["adaptive_downloads"] = self.adaptive_downloads.get()
-            c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
-            c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
-            c["lite"]["prepare_during_cleanup"] = self.prepare_cleanup.get()
-            c["lite"]["process_verified_groups"] = self.group_pipeline.get()
-            c["lite"]["recover_staging"] = self.recover_staging.get()
-            c["lite"]["overlap_ee_ingestion"] = self.overlap_ee.get()
-            from swotflow_lite.overlap import completion_mode, enabled
-            c["upload"]["completion_mode"] = completion_mode(c)
-            try:
-                pending = int(v["max_pending_batches"])
-                if not 1 <= pending <= 8:
-                    raise ValueError
-            except ValueError:
-                if enabled(c):
-                    raise ValueError("Maximum unfinished ingestion batches must be a whole number between 1 and 8.") from None
-                # A hidden, unfinished edit must not block a sequential or prepare-only run.
-                pending = self.project.config["lite"].get("max_pending_batches", 2)
-                self.vars["max_pending_batches"].set(str(pending))
-            c["lite"]["max_pending_batches"] = pending
-            if not 1 <= c['cloud_upload']['concurrent_uploads'] <= 16:
-                raise ValueError('Concurrent Cloud transfers must be between 1 and 16.')
-            if any(value < 1 for value in (c['download']['threads'],c['download']['batch_size'],c['extract']['workers'],c['mosaic']['workers'])):
-                raise ValueError('Download, extraction and mosaic worker counts and network batch size must be positive.')
-            for k in ("batch_source_gib","max_prepared_gib","min_free_gib"):c["lite"][k]=float(v[k])
-            c["cleanup"].update(mosaics_enabled=self.mosaic_cleanup.get(),mosaic_policy="confirmed_ingestion")
+            c = self.settings_from_controls()
+            self.vars["max_pending_batches"].set(str(c["lite"]["max_pending_batches"]))
             changed=requested_scope(c)!=requested_scope(self.project.config) or c.get("destination_parent")!=self.project.config.get("destination_parent")
             from swotflow_lite.handoff import assert_writable, settings_lock
             with settings_lock(self.project.root):

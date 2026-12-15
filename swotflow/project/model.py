@@ -233,7 +233,7 @@ def config_for_project(base_config: Mapping[str, Any], root: str | Path) -> Dict
     return config
 
 
-def save_project(project: SWOTFlowProject) -> Path:
+def save_project(project: SWOTFlowProject, *, atomic: bool = False) -> Path:
     """Write a SWOTFlow project YAML file."""
     ensure_project_structure(project.root)
     created_at = project.created_at or now_iso()
@@ -250,7 +250,8 @@ def save_project(project: SWOTFlowProject) -> Path:
         "download_history": project.download_history,
     }
     path = project.project_file
-    with path.open("w", encoding="utf-8") as handle:
+    from swotflow.project.checkpoint import checkpoint_text
+    with (checkpoint_text(path) if atomic else path.open("w", encoding="utf-8")) as handle:
         yaml.safe_dump(document, handle, sort_keys=False, allow_unicode=False)
     project.created_at = created_at
     project.updated_at = updated_at
