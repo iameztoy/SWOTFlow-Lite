@@ -16,6 +16,40 @@ class ExpiredDownloadSession(RuntimeError):
     pass
 
 
+class TemporaryDownload(RuntimeError):
+    """A transfer may be retried later, with no request URLs in the receipt."""
+
+    def __init__(self, message, response=None):
+        super().__init__(message)
+        from urllib3.exceptions import InvalidHeader
+        from urllib3.util.retry import Retry
+        try:
+            self.retry_after = (Retry().get_retry_after(response) or 0) if response is not None else 0
+        except (InvalidHeader, ValueError, OverflowError):
+            self.retry_after = 0
+
+
+def transient_proxy_error(error):
+    """Never relax TLS checks or loop on a proxy's authentication challenge."""
+    detail = str(error).lower()
+    if any(s in detail for s in ("certificate", "authentication", "permission denied", "forbidden",
+                                 "access denied", "ssl", "hostname mismatch", "unauthorized",
+                                 "policy", "unsupported", "invalid proxy", "wrong version number", "tls")):
+        return False
+    status = re.search(r"(?:tunnel connection failed:|http(?: error)?|status(?: code)?)\s*[:=]?\s*(\d{3})\b", detail)
+    if status:
+        return int(status[1]) in {408, 429, 500, 502, 503, 504}
+    if re.search(r"\b(?:400|401|403|407)\b", detail):
+        return False
+    # ProxyError is a requests.ConnectionError. A dropped connection can
+    # surface without any gateway response, or with only a transport message.
+    return True
+
+
+class DownloadAccessError(RuntimeError):
+    """Explicit refusal or untrusted connection. Do not retry unattended."""
+
+
 class LoginUnavailable(RuntimeError):
     def __init__(self, message, retry_after=0):
         super().__init__(message)
@@ -55,6 +89,11 @@ def check_download_response(response, **kwargs):
     if token_rejected or login_form:
         response.close()
         raise ExpiredDownloadSession("NASA requested a new download session.")
+    if response.status_code in {408, 429, 500, 502, 503, 504} and response.headers.get("Retry-After"):
+        # Keep the server delay before the SDK turns the response into a
+        # status-only transfer error. Do not retain the signed URL.
+        response.close()
+        raise TemporaryDownload(f"NASA download returned HTTP {response.status_code}.", response)
     return response
 
 
@@ -119,8 +158,10 @@ def open_store(login):
         auth.username, auth.password = login.username, login.password
         auth.authenticated = True
         return DownloadStore(auth)
-    except (requests.exceptions.SSLError, requests.exceptions.ProxyError):
-        raise RuntimeError("NASA sign-in could not establish a trusted connection. Check the proxy or certificate.") from None
+    except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as error:
+        if isinstance(error, requests.exceptions.ProxyError) and transient_proxy_error(error):
+            raise LoginUnavailable("NASA sign-in is temporarily unavailable through the proxy.") from None
+        raise DownloadAccessError("NASA sign-in could not establish a trusted connection. Check the proxy or certificate.") from None
     except (requests.Timeout, requests.ConnectionError):
         raise LoginUnavailable("NASA sign-in is temporarily unavailable.") from None
     except requests.HTTPError as error:
@@ -235,19 +276,30 @@ def download_verified_batch(config, batch, stop, notify):
             return store.get([g.source for g in pending], local_path=str(config.output_folder),
                              threads=config.threads, show_progress=False)
         except Exception as error:
+            if isinstance(error, TemporaryDownload):
+                raise
             code = 401 if isinstance(error, ExpiredDownloadSession) else http_status(error)
             if code != 401 or attempt:
                 if code == 401:
                     raise SignInNeeded("NASA data access still requires sign-in after reconnecting. "
                                        "The unverified sources are pending.") from None
                 if code == 403 or type(error).__name__ == "EulaNotAccepted":
-                    raise RuntimeError("NASA denied access to source data. Review your Earthdata account permissions or data agreements.") from None
+                    raise DownloadAccessError("NASA denied access to source data. Review your Earthdata account permissions or data agreements.") from None
+                if code == 407:
+                    raise DownloadAccessError("NASA download requires proxy authentication. Check your network access.") from None
+                if code in {408, 429, 500, 502, 503, 504}:
+                    raise TemporaryDownload(f"NASA download returned HTTP {code}.", getattr(error, "response", None)) from None
                 if code:
                     raise RuntimeError(f"NASA download returned HTTP {code}.") from None
+                if isinstance(error, requests.exceptions.ProxyError) and transient_proxy_error(error):
+                    raise TemporaryDownload("NASA transfer temporarily unavailable through the proxy.") from None
                 if isinstance(error, (requests.exceptions.SSLError, requests.exceptions.ProxyError)):
-                    raise RuntimeError("NASA download needs a trusted connection. Check the proxy or certificate.") from None
-                if isinstance(error, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)):
-                    raise RuntimeError("NASA transfer temporarily unavailable. The unverified originals are retained for retry.") from None
+                    raise DownloadAccessError("NASA download needs a trusted connection. Check the proxy or certificate.") from None
+                if isinstance(error, OSError) and not isinstance(error, requests.exceptions.RequestException):
+                    if not isinstance(error, (TimeoutError, ConnectionError)):
+                        raise OSError("NASA download could not write a local file. Check permissions and disk space.") from None
+                if isinstance(error, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError, TimeoutError, ConnectionError)):
+                    raise TemporaryDownload("NASA transfer temporarily unavailable. The unverified originals are retained for retry.") from None
                 # Keep signed URLs and query parameters out of download history.
                 detail = re.sub(r"https?://[^\s]+", "[NASA URL]", str(error))
                 raise RuntimeError(detail) from None

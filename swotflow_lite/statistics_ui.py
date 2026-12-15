@@ -54,7 +54,7 @@ LEADING_COLUMNS = {
     "tiles":("tile","state","expected","verified","pending","years_checked","years_requested","start","end"),
     "years":("tile","year","state","expected","verified","pending","catalogue_checked","start","end"),
     "batches":("order","tile","start","end","processing_window","state","mosaics","ee_ingesting_mosaics",
-               "ee_verified_mosaics","expected","verified","detail"),
+               "ee_verified_mosaics","expected","verified","scheduled_attempt","retry_at_utc","detail"),
     "zones":("grid","source_tiles","state","expected","verified","mosaics","batches","locally_ready_batches","verified_batches","start","end"),
     "preferred_inputs":("filename","tile","crid","counter","ee_verified","download_status","extraction_status"),
     "download_manifest":("file_name","utm_tile","last_status","downloaded","last_downloaded","raw_exists"),

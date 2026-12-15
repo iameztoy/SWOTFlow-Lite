@@ -31,6 +31,47 @@ class LiteAppTests(unittest.TestCase):
         self.app=None; self.root=None
         gc.collect()
 
+    def test_unattended_recovery_is_opt_in_and_does_not_change_science(self):
+        from swotflow_lite.planner import science_identity
+        before = science_identity(self.project.config)
+        self.assertFalse(self.app.unattended_recovery.get())
+        self.app.unattended_recovery.set(True)
+        self.assertTrue(self.app.save())
+        self.app.apply(model.open_project(self.project.root))
+        self.assertTrue(self.app.unattended_recovery.get())
+        self.assertEqual(science_identity(self.app.project.config), before)
+
+    def test_accidental_close_does_not_interrupt_work_without_confirmation(self):
+        self.app.busy = True
+        with mock.patch("swotflow_lite.app.messagebox.askyesno", side_effect=[False, True]) as confirm:
+            self.app.close()
+            self.assertEqual(confirm.call_args.kwargs["default"], "no")
+            self.assertFalse(self.app.stop.is_set())
+            self.app.close()
+            self.assertTrue(self.app.stop.is_set())
+            self.app.close()
+            self.assertEqual(confirm.call_count, 2)
+
+    def test_google_consent_retry_guidance_for_stop_decline_and_timeout(self):
+        from swotflow.earthengine.cloud import auth
+        messages = []
+        def run(label, task, **opts):
+            messages.append(task(self.project))
+        with mock.patch.object(self.app, "launch", side_effect=run), \
+             mock.patch.object(auth, "_credential_path") as path, \
+             mock.patch.object(auth, "sign_in", side_effect=[False, auth.SignInCancelled("Cancelled."),
+                                                            auth.SignInCancelled("Timeout."), True]):
+            path.return_value.is_file.return_value = True
+            self.app.google_sign_in()
+            self.app.google_sign_in()
+            path.return_value.is_file.return_value = False
+            self.app.google_sign_in()
+            self.app.google_sign_in()
+        self.assertIn("Check Cloud access", messages[0])
+        self.assertIn("Start / Resume", messages[1])
+        self.assertIn("Sign in with Google again", messages[2])
+        self.assertIn("saved on this computer", messages[3])
+
     def test_nasa_dialog_masks_password_and_remember_is_opt_in(self):
         from swotflow_lite import earthdata_ui as ui
         dialog = ui.SignInDialog.__new__(ui.SignInDialog)

@@ -193,10 +193,10 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(len(sent), 4)
             self.assertEqual(prepared, [first["id"], next_batch["id"]])
 
-    def exercise_download_recovery(self, look_ahead, interrupted_stream=False, stage="download"):
+    def exercise_download_recovery(self, look_ahead, interrupted_stream=False, stage="download", unattended=False):
         from swotflow_lite import statistics
         self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead,
-                                   retry_groups=stage != "download")
+                                   retry_groups=stage != "download", unattended_recovery=unattended)
         batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
         first, healthy, last = (b["id"] for b in batches)
         if interrupted_stream:
@@ -213,6 +213,7 @@ class SchedulerTests(unittest.TestCase):
             affected = list(batch["expected"]) if fails else []
             result = runner.engine.AutomationStageResult(key, batch["tile"], stage, "failed" if fails else "success",
                 message="Temporary failure" if fails else "", retry_source_download=fails and stage=="download",
+                nasa_issue="temporary" if unattended and fails else "",
                 unverified_sources=affected if stage=="download" else [],
                 unreadable_sources=affected if stage=="extract" else [],
                 failed_mosaic_sources=affected if stage=="mosaic" else [])
@@ -234,6 +235,26 @@ class SchedulerTests(unittest.TestCase):
                 (lookahead, "publish", send),
                 (statistics, "collect_project_insights", mock.Mock(return_value=SimpleNamespace(metrics={})))]:
                 stack.enter_context(mock.patch.object(module, attribute, replacement))
+            if unattended:
+                from swotflow_lite import unattended as timers
+                clock = stack.enter_context(mock.patch.object(timers, "time"))
+                clock.monotonic.return_value = 0
+                clock.time.return_value = 1760000000
+                waits = []
+                def advance(deadline, stop, poll=None):
+                    self.assertLess(len(waits), 4)
+                    waits.append(deadline)
+                    clock.monotonic.return_value = deadline
+                    return True
+                stack.enter_context(mock.patch.object(timers, "wait_until", advance))
+                plan = runner.run(self.project, threading.Event())
+                self.assertEqual(waits, [60, 120, 360])
+                self.assertTrue(all(b["state"] == "ee_verified" for b in plan["batches"]))
+                self.assertFalse(statistics.snapshot(self.project)["tables"]["download_gaps"])
+                runner.run(self.project, threading.Event())  # A further Resume is idle.
+                self.assertEqual(attempts, [first, healthy, last, first, last, first])
+                self.assertEqual(published, [healthy, last, first])
+                return
             plan = runner.run(self.project, threading.Event())
             complete = "ee_verified" if look_ahead else "locally_ready"
             self.assertEqual(attempts, [first, healthy, last, first, last])
@@ -251,6 +272,9 @@ class SchedulerTests(unittest.TestCase):
 
     def test_lookahead_recovers_after_healthy_batches_and_resumes_only_outstanding(self):
         self.exercise_download_recovery(True)
+
+    def test_timed_recovery_publishes_each_pass_once_without_manual_resume(self):
+        self.exercise_download_recovery(True, unattended=True)
 
     def test_prepare_only_recovers_after_healthy_batches_without_cloud(self):
         self.exercise_download_recovery(False)

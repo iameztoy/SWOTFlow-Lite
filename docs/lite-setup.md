@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. A v0.19.2 project can use its saved plan in v0.20.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 and v0.20.0 can use their saved plans in v0.21.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -81,6 +81,16 @@ The plan records candidates from both NASA catalogues and the processing version
 The NASA sign-in normally lasts for this app session. For unattended restarts, select **Remember this NASA sign-in on this PC**. Windows protects the credentials for your Windows account and stores them outside the project. Set this up separately on each computer. **Forget saved NASA sign-in** removes the saved copy while allowing the active session to finish.
 
 SWOTFlow can reconnect after a temporary outage. **Process** shows the next attempt and **Stop after current stage** ends the wait. If NASA rejects a password, use **Authenticate NASA** again. If Google rejects a saved authorization, use **Cloud → Sign in with Google**. Verified originals and existing mosaics remain available to Resume. An incomplete group waits for recovery while other complete groups can proceed.
+
+### Unattended recovery
+
+Before leaving a computer running, check **Cloud → Check Cloud access** and **Process → Authenticate NASA** on that PC. If you cancelled Google sign-in, SWOTFlow keeps any previous authorization. If the check succeeds, you can resume. If access was revoked or no sign-in was saved, choose **Sign in with Google**, approve in your browser and check again. A denied bucket or collection permission needs a permissions review.
+
+In **Process**, select **Unattended recovery** (off by default), choose **Project → Save settings** and use **Start / Resume**. You can keep your existing catalogue, preparation window, batch-ahead settings and staging limit. A temporary NASA catalogue or transfer failure gets another attempt after 1, 5, 15 and 30 minutes, then hourly. Server-requested delays and work already in progress may extend the wait. During an outage, small requests for outstanding files test whether normal transfers can resume.
+
+Independent complete groups can proceed. Affected mosaics wait for every expected source to pass verification. **Process** shows the next check in local time. **Statistics → Project integrity** lists held inputs and the batches table shows retry times in UTC. Verified files and recorded Cloud operations keep their usual Resume and cleanup checks.
+
+Leave SWOTFlow open and the computer awake and connected. **Stop after current stage** interrupts the wait. Closing the window during a run asks for confirmation. A reboot or sign-out still requires reopening the project and resuming it. Storage limits, rejected credentials, certificate failures and conflicts in source or asset records need attention.
 
 ## Reading run progress
 

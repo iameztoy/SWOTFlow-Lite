@@ -138,6 +138,7 @@ def snapshot(project: object) -> dict:
         all_verified = bool(batch["expected"]) and count == len(batch["expected"])
         checkpoint = observed_batch_checkpoint(batch, all_verified, represented, submitted, active, deferred)
         state, detail = checkpoint or (batch["state"], batch.get("detail", ""))
+        retry = batch.get("nasa_retry", {}) if state == "download_pending" else {}
         if state not in {"ee_verified", "ee_pending"}:
             states = {"download":"download_pending", "extract":"source_read_pending", "mosaic":"mosaic_pending"}
             holds = [(states[stage], names) for stage, names in batch.get("local_holds", {}).items() if stage in states]
@@ -145,13 +146,15 @@ def snapshot(project: object) -> dict:
                 holds = [(state, batch.get("unverified_sources", []))]
             for kind, names in holds:
                 download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
-                                      "end": batch["end"], "batch": batch["id"], "state": kind}
+                                      "end": batch["end"], "batch": batch["id"], "state": kind,
+                                      "retry_at_utc":retry.get("at", ""), "needs_review":state == "attention"}
                                      for name in sorted(set(names))
                                      if name in batch["expected"] and represented.get(name) != batch["expected"][name])
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),
                      "mosaics":batch.get("groups",0), "source_gib":round(batch.get("source_bytes",0)/2**30,3), "id": batch["id"], "tile": batch["tile"], "start": batch["start"], "end": batch["end"],
                      "source_tiles":batch_tiles(batch), "grouping":batch.get('grouping_mode',EXACT),
                      "expected":len(batch["expected"]), "verified": count, "state": state,
+                     "retry_at_utc":retry.get("at", ""), "scheduled_attempt":retry.get("attempt", ""),
                      "ee_verified_mosaics":len(batch["expected"].keys() & verified_groups),
                      "ee_ingesting_mosaics":len(batch["expected"].keys() & ingesting_groups),
                      "cleanup_pending": bool(batch.get("cleanup_pending")),
@@ -160,7 +163,10 @@ def snapshot(project: object) -> dict:
     expected = {k:v for b in plan.get("batches", []) for k,v in b["expected"].items()}
     verified = sum(represented.get(k) == v for k,v in expected.items())
     metrics = {"Lite preferred NASA originals in current plan":str(len(expected)),
-               "Lite batches awaiting NASA download recovery":str(sum(b["state"] == "download_pending" for b in rows)),
+               "Lite batches awaiting NASA download recovery":str(len(
+                   {b["id"] for b in rows if b["state"] == "download_pending"} |
+                   {r["batch"] for r in download_gaps if r["state"] == "download_pending"})),
+               "Unattended NASA recovery selected":"yes" if project.config["lite"].get("unattended_recovery") else "no",
                "Lite named files awaiting NASA download recovery":str(sum(r["state"] == "download_pending" for r in download_gaps)),
                "Lite named inputs awaiting extraction review":str(sum(r["state"] == "source_read_pending" for r in download_gaps)),
                "Lite named inputs in held mosaics":str(sum(r["state"] == "mosaic_pending" for r in download_gaps)),

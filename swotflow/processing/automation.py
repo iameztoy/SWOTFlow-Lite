@@ -205,6 +205,8 @@ class AutomationStageResult:
     cleanup_policy: str = ""
     cleanup_rule_version: int = 0
     retry_source_download: bool = False
+    nasa_issue: str = ""
+    nasa_retry_after: float = 0
     unverified_sources: list[str] = field(default_factory=list)
     unreadable_sources: list[str] = field(default_factory=list)
     failed_mosaic_sources: list[str] = field(default_factory=list)
@@ -1188,6 +1190,11 @@ def execute_download_result(
                     early_download.close()
                 result = run_download(download_config, progress_callback=report_progress, stop_event=stop_event)
             status, message, return_code = summarize_download_result(result)
+            issue = getattr(result, "nasa_issue", "")
+            if issue == "action":
+                message += " A sign-in, permission, trust or local file error requires attention. Check the failed rows."
+            elif issue == "review":
+                message += " Some failures require individual review. Check the failed rows."
             if early_download is not None and early_download.handoff:
                 started = early_download.started
                 message += " " + early_download.handoff
@@ -1204,6 +1211,8 @@ def execute_download_result(
                 config_path=str(tile_config_path),
                 log_path=str(log_path),
                 unverified_sources=[g.file_name for g in result.missing_granules],
+                nasa_issue=issue,
+                nasa_retry_after=getattr(result, "nasa_retry_after", 0),
                 retry_source_download=(status == "failed" and bool(result.missing_granules)
                                        and all(source_transfer_error(error) for _, error in result.failures)),
             )
@@ -1232,6 +1241,8 @@ def execute_download_result(
             config_path=str(tile_config_path),
             log_path=str(log_path),
             retry_source_download=retryable,
+            nasa_issue="catalogue" if isinstance(exc, CatalogueUnavailable) else "",
+            nasa_retry_after=getattr(exc, "retry_after", 0) if isinstance(exc, CatalogueUnavailable) else 0,
         )
 
 
@@ -1395,6 +1406,8 @@ def _stage_result_from_mapping(data: Mapping[str, Any]) -> AutomationStageResult
         cleanup_policy=str(data.get("cleanup_policy", "") or ""),
         cleanup_rule_version=_coerce_int(data.get("cleanup_rule_version")),
         retry_source_download=data.get("retry_source_download") is True,
+        nasa_issue=str(data.get("nasa_issue", "") or ""),
+        nasa_retry_after=float(data.get("nasa_retry_after", 0) or 0),
         unverified_sources=list(data.get("unverified_sources") or []),
         unreadable_sources=list(data.get("unreadable_sources") or []),
         failed_mosaic_sources=list(data.get("failed_mosaic_sources") or []),

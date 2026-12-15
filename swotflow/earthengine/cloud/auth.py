@@ -23,6 +23,22 @@ SCOPES = (STORAGE_SCOPE, "https://www.googleapis.com/auth/earthengine")
 SIGN_IN_TIMEOUT = 600
 
 
+class SignInCancelled(RuntimeError):
+    """The interactive flow ended without new consent."""
+
+
+def sign_in_guidance(project: str) -> str:
+    """Do not contact Google, decrypt anything or start a browser after cancellation."""
+    try:
+        saved = _credential_path(project).is_file()
+    except (OSError, ValueError):
+        saved = False
+    if saved:
+        return ("A saved sign-in is still on this PC. Choose Check Cloud access to test it. "
+                "Start / Resume reuses it if valid. If rejected, choose Sign in with Google again.")
+    return "No saved sign-in was found for this project on this PC. Choose Sign in with Google again."
+
+
 def _credential_path(project: str) -> Path:
     if project_id_error(project):
         raise ValueError("A valid Google Cloud project ID is needed for sign-in.")
@@ -102,7 +118,7 @@ def sign_in(project: str, stop: threading.Event) -> bool:
                 if stop.wait(0.25):
                     return False
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("Google sign-in timed out. Retry and complete consent in the browser on this computer.")
+                    raise SignInCancelled("Google sign-in timed out.")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -110,7 +126,7 @@ def sign_in(project: str, stop: threading.Event) -> bool:
     if child.returncode == 2:
         raise RuntimeError("Google sign-in could not open your default browser.")
     if child.returncode == 3:
-        raise RuntimeError("Google consent was cancelled or required access was declined. You can retry from Cloud.")
+        raise SignInCancelled("Google consent was cancelled or required access was declined.")
     if child.returncode:
         raise RuntimeError("Google sign-in could not finish. Check your browser response, local callback, "
                            "approved proxy access and account policy. Then retry from Cloud.")

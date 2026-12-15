@@ -136,6 +136,7 @@ def refresh(project: object, plan: dict, *, on_verified=None, persist=True) -> t
         state, detail = checkpoint
         batch.update(state=state, detail=detail)
         if state in {"ee_verified", "ee_pending"}:
+            batch.pop("nasa_retry", None)
             batch.pop("unverified_sources", None)
             batch.pop("local_holds", None)
         if state == "ee_verified" and confirmed is not None:

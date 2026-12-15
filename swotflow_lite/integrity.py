@@ -68,7 +68,12 @@ def add_integrity(result, groups, cloud, lineage, enabled):
         queue.append(dict(stage="Cloud", asset_id=row["asset_id"], state=state,
                           filename=row.get("local_file", ""), detail=row.get("error", ""), action=action))
     for item in tables["download_gaps"]:
-        queue.append(dict(item, stage="NASA / local", action="Resume the held group with its original selection"))
+        action = "Resume the held group with its original selection"
+        if item.get("needs_review"):
+            action = "Review the failed transfer before Resume"
+        elif item.get("retry_at_utc"):
+            action = f"Last scheduled NASA retry {item['retry_at_utc']} while running"
+        queue.append(dict(item, stage="NASA / local", action=action))
     named = {item["batch"] for item in tables["download_gaps"]}
     for b in tables["batches"]:
         if b.get("cleanup_pending"):

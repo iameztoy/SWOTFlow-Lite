@@ -205,6 +205,10 @@ def product_record(granule: Any, query: str) -> dict:
 class CatalogueUnavailable(RuntimeError):
     """A temporary catalogue failure. No partial source selection is authoritative."""
 
+    def __init__(self, message, retry_after=0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 def request_page(session: Any, url: str, headers: dict, timeout: int, *, params: dict | None = None) -> Any:
     """Retry bounded transient failures; never save authentication headers."""
@@ -214,10 +218,15 @@ def request_page(session: Any, url: str, headers: dict, timeout: int, *, params:
                                    params=params if params is not None else {"page_size": PAGE_SIZE})
             status = getattr(response, "status_code", 200)
             if status in (408, 429, 500, 502, 503, 504):
-                retry = response.headers.get("Retry-After", "2")
-                delay = float(retry) if str(retry).isdigit() else 2 ** (attempt + 1)
+                from urllib3.exceptions import InvalidHeader
+                from urllib3.util.retry import Retry
+                try:
+                    retry = Retry().get_retry_after(response)
+                except (InvalidHeader, ValueError, OverflowError):
+                    retry = None
+                delay = retry if retry is not None else 2 ** (attempt + 1)
                 if attempt == 2 or delay > 60:
-                    raise CatalogueUnavailable(f"NASA catalogue temporarily unavailable (HTTP {status}).")
+                    raise CatalogueUnavailable(f"NASA catalogue temporarily unavailable (HTTP {status}).", delay)
                 time.sleep(max(1, delay))
                 continue
             response.raise_for_status()
@@ -225,6 +234,11 @@ def request_page(session: Any, url: str, headers: dict, timeout: int, *, params:
         except SSLError:
             raise
         except (TimeoutError, ConnectionError, RequestsTimeout, RequestsConnectionError, ChunkedEncodingError) as exc:
+            from requests.exceptions import ProxyError
+            if isinstance(exc, ProxyError):
+                from swotflow_lite.earthdata_session import transient_proxy_error
+                if not transient_proxy_error(exc):
+                    raise RuntimeError("NASA catalogue proxy access needs review. Check proxy settings and permissions.") from None
             if attempt == 2:
                 raise CatalogueUnavailable("NASA catalogue temporarily unavailable after three connection attempts.") from exc
             time.sleep(2 ** attempt)

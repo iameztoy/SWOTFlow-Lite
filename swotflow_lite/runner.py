@@ -17,7 +17,8 @@ from swotflow_lite.planner import science_identity
 from swotflow_lite.project import validate, write_json, lite_lock
 from swotflow_lite.grouping import HEMISPHERE, configure_batch_execution, project_groups
 from swotflow_lite import overlap
-from swotflow_lite.download_recovery import batch_attempts, pending_source
+from swotflow_lite.download_recovery import pending_source
+from swotflow_lite.unattended import RecoveryQueue
 
 
 def cloud_rows(project: object) -> list[dict]:
@@ -280,7 +281,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 BatchCleanup(project, plan, stop, progress, None).recover()
         if automatic:
             sync_and_cleanup(project, progress)
-        for batch_number, batch, retry in batch_attempts(plan["batches"], config["lite"].get("retry_groups", False)):
+        recovery = RecoveryQueue(project, plan, stop, progress)
+        for batch_number, batch, retry in recovery.attempts():
             if finishing_batch(stop):
                 break
             if stop.is_set():
@@ -293,7 +295,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 folder = path.parent / "lite_runs" / batch["id"] / (
                     "grouped" if config["mosaic"]["grouping_mode"] == HEMISPHERE else "prepare")
                 state = execute_batch(project, batch, folder, False, stop, progress)
-                deferred = pending_source(state, batch, retry)
+                deferred = pending_source(state, batch, retry, recovery)
                 if deferred:
                     batch.update(state=deferred[0], detail=deferred[1])
                     write_json(path, plan)
@@ -366,7 +368,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 state = execute_batch(project, batch, folder, automatic, stop, progress)
                 if state.stopped:
                     batch.update(state="paused", detail=state.stop_reason or "Stopped after current stage")
-                elif deferred := pending_source(state, batch, retry):
+                elif deferred := pending_source(state, batch, retry, recovery):
                     batch.update(state=deferred[0], detail=deferred[1])
                     write_json(path, plan)
                     progress(f"{batch['tile']} {batch['start']} / {deferred[0]}: {deferred[1]}")
@@ -415,7 +417,18 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                     write_json(path, plan)
         if finishing_batch(stop):
             return finish_for_export(project, plan, stop, progress, automatic)
-        if overlapping and stop.is_set():
+        if recovery.enabled and not overlapping:
+            if automatic:
+                complete = bool(plan["batches"]) and all(b["state"] == "ee_verified" and
+                           not b.get("cleanup_pending") for b in plan["batches"])
+                plan.setdefault("pipeline", {}).update(state="complete" if complete else "attention",
+                    detail="All planned sources verified in EE." if complete else "Review incomplete batches in Statistics.")
+                write_json(path, plan)
+            elif plan.get("pipeline", {}).get("state") == "running":
+                # Local preparation alone does not certify Earth Engine coverage.
+                plan["pipeline"].update(state="ready", detail="Local run ended. Check batch status in Statistics.")
+                write_json(path, plan)
+        if (overlapping or recovery.enabled) and stop.is_set():
             plan.setdefault("pipeline", {}).update(state="paused", detail="Stopped after current stage; saved EE tasks may continue remotely.")
             write_json(path, plan)
     return plan

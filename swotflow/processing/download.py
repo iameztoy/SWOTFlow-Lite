@@ -102,6 +102,8 @@ class DownloadConfig:
     acquisition_end_date: str = ""
     recovery_mosaic_config: Optional[dict] = None
     lite_earthdata: bool = False
+    unattended_recovery: bool = False
+    retry_probe: int = 0
 
 
 @dataclass
@@ -193,6 +195,8 @@ class DownloadResult:
     missing_granules: List[DownloadGranule] = field(default_factory=list)
     stopped: bool = False
     report_csv: Optional[Path] = None
+    nasa_issue: str = ""
+    nasa_retry_after: float = 0
 
     @property
     def complete_count(self) -> int:
@@ -375,6 +379,8 @@ def parse_config(data: Dict[str, Any], base_dir: Path) -> DownloadConfig:
         catalog_history_enabled=bool(download_data.get("catalog_history_enabled", False)),
         verified_downloads=bool(download_data.get("verified_downloads", False)),
         lite_earthdata=data.get("lite", {}).get("schema_version") == 1,
+        unattended_recovery=data.get("lite", {}).get("unattended_recovery") is True,
+        retry_probe=data.get("automation", {}).get("lite_retry_probe", 0),
         destination_parent=str(data.get("destination_parent", "")),
         search_request_timeout_seconds=max(
             5,
@@ -1348,7 +1354,7 @@ def update_statuses_from_local_files(
             statuses[granule.identity] = (current_status, current_path)
             continue
         missing.append(granule)
-        if current_status in {"FAILED", "CANCELLED"}:
+        if current_status in {"FAILED", "CANCELLED", "DEFERRED"}:
             statuses[granule.identity] = (current_status, current_path)
         elif current_status:
             statuses[granule.identity] = ("MISSING", current_path)
@@ -1619,6 +1625,9 @@ def _run_download(
 
     downloaded_files: List[Path] = []
     failures: List[Tuple[DownloadGranule, str]] = []
+    issues = set()
+    retry_after = 0
+    empty_transfers = 0
     total = len(to_download)
     if progress_callback is not None:
         progress_callback(
@@ -1642,6 +1651,15 @@ def _run_download(
         priority = {name: index for index, name in enumerate(group_order)}
         to_download.sort(key=lambda g: priority[g.file_name])
 
+    probe = config.lite_earthdata and config.unattended_recovery and config.retry_probe > 0
+    if probe and total > 1:
+        # Rotate two actual outstanding originals. A healthy response counts
+        # towards the plan and returns the queue to its normal transfer width.
+        first = (config.retry_probe - 1) % total
+        second = (first + total // 2) % total
+        to_download = [to_download[first], to_download[second]] + [
+            item for i, item in enumerate(to_download) if i not in (first, second)]
+
     def report_verified(granules):
         for g in granules:
             statuses[g.identity] = ("DOWNLOADED", str(config.output_folder / g.file_name))
@@ -1650,12 +1668,13 @@ def _run_download(
         on_verified([g.file_name for g in granules])
 
     def transfer_batches():
-        if transfer_width is None:
-            yield from chunks(to_download, config.batch_size)
-            return
         offset = 0
         while offset < total:
-            width = max(1, min(config.batch_size, transfer_width(to_download[offset])))
+            width = config.batch_size
+            if probe and offset < 2 and empty_transfers == offset:
+                width = 1
+            elif transfer_width is not None:
+                width = max(1, min(width, transfer_width(to_download[offset])))
             yield to_download[offset:offset + width]
             offset += width
 
@@ -1666,6 +1685,13 @@ def _run_download(
                 statuses[pending.identity] = ("CANCELLED", "")
             if progress_callback is not None:
                 progress_callback(completed_attempts, total, "Download stop requested")
+            break
+        if config.lite_earthdata and config.unattended_recovery and (
+                "action" in issues or retry_after or empty_transfers >= 2):
+            # Keep unattempted inputs in the exact original selection. Their
+            # status must not suggest a service response for a request never sent.
+            for pending in to_download[completed_attempts:]:
+                statuses[pending.identity] = ("DEFERRED", "")
             break
         for granule in batch:
             move_incomplete_download(config, granule)
@@ -1693,6 +1719,7 @@ def _run_download(
             paths = (transfer_with_verification(config, batch, transfer, report_verified, stop_event)
                      if on_verified and len(batch) > 1 else transfer())
             normalized_paths = [Path(path) for path in paths or []]
+            empty_transfers = 0
             downloaded_files.extend(normalized_paths)
             for granule in batch:
                 complete_path = local_complete_path(config, granule)
@@ -1706,6 +1733,7 @@ def _run_download(
                 else f"Step 4/4: finished batch of {len(batch)} files"
             )
         except Exception as exc:
+            before = len(failures)
             for granule in batch:
                 complete_path = local_complete_path(config, granule)
                 if complete_path is not None:
@@ -1713,6 +1741,16 @@ def _run_download(
                 else:
                     failures.append((granule, str(exc)))
                     statuses[granule.identity] = ("FAILED", str(exc))
+            if config.lite_earthdata and len(failures) > before:
+                from swotflow_lite.earthdata_session import TemporaryDownload, DownloadAccessError, SignInNeeded
+                if isinstance(exc, TemporaryDownload):
+                    issues.add("temporary")
+                    retry_after = max(retry_after, exc.retry_after)
+                    empty_transfers = empty_transfers + 1 if len(failures) - before == len(batch) else 0
+                elif isinstance(exc, (DownloadAccessError, SignInNeeded, OSError)):
+                    issues.add("action")
+                else:
+                    issues.add("review")
             message = (
                 f"Step 4/4: FAILED {batch[0].file_name}"
                 if len(batch) == 1
@@ -1729,6 +1767,8 @@ def _run_download(
     if config.lite_earthdata and stop_event is not None and stop_event.is_set():
         stopped = True
     missing_granules = update_statuses_from_local_files(config, preview, statuses)
+    if any(statuses[g.identity][0] == "MISSING" for g in missing_granules):
+        issues.add("review")  # A local size or checksum mismatch is not a network outage.
     if history:
         history.transfer(preview.history_scan_id, preview.granules, statuses, "download_stopped" if stopped else "download_finished")
     report_csv = write_download_report(config, preview, statuses)
@@ -1747,6 +1787,9 @@ def _run_download(
         missing_granules=missing_granules,
         stopped=stopped,
         report_csv=report_csv,
+        nasa_issue=("action" if "action" in issues else "review" if "review" in issues
+                    else "temporary" if "temporary" in issues else ""),
+        nasa_retry_after=retry_after,
     )
 
 

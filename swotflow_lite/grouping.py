@@ -70,7 +70,9 @@ def input_groups(expected: dict, mode: str = HEMISPHERE) -> dict:
 def configure_batch_execution(config: dict, batch: dict, folder: Path) -> None:
     """Pin the selected originals and pass scheduling options to local workers."""
     from swotflow.verification.pipeline import digest
+    from swotflow_lite.unattended import retry_probe
     settings = config.setdefault("automation", {})
+    settings["lite_retry_probe"] = retry_probe.get()
     fingerprint = digest(batch["expected"])
     settings["lite_expected_sources_sha256"] = fingerprint
     settings["lite_batch_id"] = batch["id"]

@@ -21,7 +21,8 @@ LITE_DEFAULTS = {"schema_version": 1, "batch_mosaics": 50, "batch_source_gib": 2
                  "mode": "prepare", "start_after_plan": False, "cleanup_intermediates": True, "cleanup_mosaics": True,
                  "overlap_ee_ingestion": False, "prepare_one_ahead": False, "max_pending_batches": 2,
                  "recover_staging": True, "process_verified_groups": True, "download_during_cleanup": False,
-                 "prepare_during_cleanup": False, "adaptive_downloads": False, "retry_groups": False}
+                 "prepare_during_cleanup": False, "adaptive_downloads": False, "retry_groups": False,
+                 "unattended_recovery": False}
 
 
 def cleanup_overlap_enabled(config: dict) -> bool:
@@ -116,7 +117,7 @@ def validate(config: dict, *, cloud: bool = False) -> None:
     if first > last or not normalize_utm_tiles(download.get("utm_tiles", [])):
         raise ValueError("Select UTM tiles and an increasing date range.")
     settings = config["lite"]
-    for key in ("adaptive_downloads", "retry_groups"):
+    for key in ("adaptive_downloads", "retry_groups", "unattended_recovery"):
         if type(settings.get(key, False)) is not bool:
             raise ValueError(f"{key} must be enabled or disabled.")
     if type(settings.get("overlap_ee_ingestion", False)) is not bool:

@@ -200,6 +200,13 @@ class LiteApp:
         self.retry_groups = tk.BooleanVar(value=False)
         ttk.Checkbutton(route, variable=self.retry_groups, text="Retry held extraction and mosaic groups once after other batches").grid(
             row=10, column=0, sticky="w")
+        self.unattended_recovery = tk.BooleanVar(value=False)
+        ttk.Checkbutton(route, variable=self.unattended_recovery,
+            text="Unattended recovery · retry temporary NASA outages while the app stays open").grid(
+                row=11, column=0, sticky="w", pady=(5, 0))
+        ttk.Label(route, text="Retries after 1, 5, 15 and 30 minutes, then hourly. Stop ends the wait. "
+                  "Access, disk or source conflicts still need review.", wraplength=735).grid(
+                      row=12, column=0, sticky="w", padx=(22, 0))
         self.prepare_ahead.trace_add("write", self.update_route_options)
         self.pending_options = ttk.Frame(route)
         self.pending_options.grid(row=5, column=0, sticky="w")
@@ -254,15 +261,35 @@ class LiteApp:
         self.nasa_button.pack(side="left")
         self.button(self.process_actions, "Catalogue / plan", self.catalogue_plan)
         self.button(self.process_actions, "Start / Resume", lambda: self.launch(
-            "Processing", lambda p: runner.run(p, self.stop, self.emit, on_progress=self.report_progress), cloud=self.mode.get() == "automatic"))
+            "Processing", self.process_saved_plan, cloud=self.mode.get() == "automatic", completion_message=True))
         ttk.Button(self.process_actions, text="Stop after current stage", command=self.stop.set).pack(side="left")
+
+    def process_saved_plan(self, project) -> str:
+        result = runner.run(project, self.stop, self.emit, on_progress=self.report_progress)
+        if self.stop.is_set() or self.stop.after_batch.is_set():
+            return "Processing paused. Start / Resume keeps saved progress."
+        if not isinstance(result, dict):
+            return "Processing ended. Review Statistics."
+        batches = result.get("batches", [])
+        automatic = project.config["lite"]["mode"] == "automatic"
+        done = {"ee_verified"} if automatic else {"ee_verified", "locally_ready"}
+        pending = [b for b in batches if b["state"] not in done or b.get("cleanup_pending")]
+        if pending or result.get("pipeline", {}).get("state") in {"attention", "storage_pause", "verification_pending"}:
+            return (f"Processing ended with {len(pending)} of {len(batches)} batches outstanding. "
+                    "No further retries are running. Review Statistics → Project integrity before Start / Resume.")
+        return f"Processing finished. {len(batches)} batches {'verified in Earth Engine' if automatic else 'prepared or verified'}."
 
     def catalogue_plan(self) -> None:
         """Use the normal planner and Resume path in one project operation."""
         auto_start = self.start_after_plan.get()
 
         def plan_and_maybe_run(project: object) -> str:
-            plan = planner.build_plan(project, self.emit, on_progress=self.report_progress)
+            try:
+                plan = planner.build_plan(project, self.emit, on_progress=self.report_progress, stop=self.stop)
+            except InterruptedError:
+                if self.stop.is_set():
+                    return "Catalogue planning stopped. Previous plan preserved."
+                raise
             if not plan["batches"]:
                 return "Catalogue plan saved. No acquisitions to process for the selected scope."
             if self.stop.is_set():
@@ -270,9 +297,7 @@ class LiteApp:
             if not auto_start:
                 return "Catalogue plan saved. Select Start / Resume when ready."
             self.events.put(("stage", "Catalogue plan saved. Starting processing in the selected mode."))
-            runner.run(project, self.stop, self.emit, on_progress=self.report_progress)
-            return "Processing stopped. Resume keeps saved progress." if self.stop.is_set() else (
-                "Processing finished. Review batch results in Statistics.")
+            return self.process_saved_plan(project)
 
         self.launch("NASA catalogue planning", plan_and_maybe_run, cloud=auto_start and self.mode.get() == "automatic",
                     completion_message=True)
@@ -329,6 +354,8 @@ class LiteApp:
         ttk.Label(auth, text="Google authentication").pack(side="left", padx=(0, 8))
         self.button(auth, "Sign in with Google", self.google_sign_in)
         self.button(auth, "Check Cloud access", self.check_cloud_access)
+        ttk.Label(auth, text="Check uses your saved sign-in. Sign in again only if needed.",
+                  wraplength=355).pack(side="left", padx=(8, 0))
         self.project_field = self.entry("Cloud", 1, "cloud_project", "Google Cloud project ID")
         self.entry("Cloud", 2, "bucket", "Bucket name (without gs://)")
         self.cloud_hint = tk.StringVar()
@@ -378,13 +405,17 @@ class LiteApp:
 
     def google_sign_in(self) -> None:
         """Authorize the Google account used for Storage and Earth Engine on this computer."""
-        from swotflow.earthengine.cloud.auth import sign_in
+        from swotflow.earthengine.cloud.auth import SignInCancelled, sign_in, sign_in_guidance
         if self.busy:
             return
 
         def authorize(project: object) -> str:
-            if not sign_in(project.config["cloud_upload"]["project"], self.stop):
-                return "Google sign-in cancelled."
+            cloud_id = project.config["cloud_upload"]["project"]
+            try:
+                if not sign_in(cloud_id, self.stop):
+                    return "Google sign-in cancelled. " + sign_in_guidance(cloud_id)
+            except SignInCancelled as error:
+                return f"{error} {sign_in_guidance(cloud_id)}"
             return "Google sign-in saved on this computer. Choose Check Cloud access to verify the destination."
 
         self.launch("Google sign-in", authorize, cloud=True, completion_message=True)
@@ -407,7 +438,7 @@ class LiteApp:
                     raise ValueError("The destination must be an accessible Earth Engine image collection.")
             finally:
                 transport.http.close()
-            return f"Bucket permissions checked for gs://{config.bucket}. Image collection readable: {collection}"
+            return f"Saved Google sign-in works. Bucket permissions checked for gs://{config.bucket}. Image collection readable: {collection}"
 
         self.launch("Checking Cloud access", check, cloud=True, completion_message=True)
 
@@ -490,6 +521,7 @@ class LiteApp:
         self.recover_staging.set(l.get("recover_staging", True))
         self.start_after_plan.set(l.get("start_after_plan", False))
         self.retry_groups.set(l.get("retry_groups", False))
+        self.unattended_recovery.set(l.get("unattended_recovery", False))
         self.adaptive_downloads.set(l.get("adaptive_downloads", False))
         self.download_cleanup.set(l.get("download_during_cleanup", False))
         self.prepare_cleanup.set(l.get("prepare_during_cleanup", False))
@@ -534,6 +566,7 @@ class LiteApp:
             c["lite"].update(mode=self.mode.get(),batch_mosaics=int(v["batch_mosaics"]),cleanup_intermediates=self.intermediate.get(),cleanup_mosaics=self.mosaic_cleanup.get(),zone_batch_window=WINDOWS[v["zone_window"]])
             c["lite"]["start_after_plan"] = self.start_after_plan.get()
             c["lite"]["retry_groups"] = self.retry_groups.get()
+            c["lite"]["unattended_recovery"] = self.unattended_recovery.get()
             c["lite"]["adaptive_downloads"] = self.adaptive_downloads.get()
             c["lite"]["prepare_one_ahead"] = self.prepare_ahead.get()
             c["lite"]["download_during_cleanup"] = self.download_cleanup.get()
@@ -784,9 +817,17 @@ class LiteApp:
         if self.update_dialog is not None and self.update_dialog.installing:
             self.update_dialog.lift()
             return
-        if self.busy:
-            self.stop.set();messagebox.showinfo("Operation active","Stop requested. Let the current stage/Cloud verification finish before closing. Checkpoints survive an unexpected shutdown.")
-        else:self.root.destroy()
+        if not self.busy:
+            self.root.destroy()
+            return
+        if self.stop.is_set():
+            self.status.set("Stop requested. Wait for the active operation to finish before closing.")
+            return
+        if messagebox.askyesno("Stop the active operation?",
+                "Choose Yes to request a stop and keep SWOTFlow open until the current step settles.\n\n"
+                "Choose No to keep working, including automatic retries.", default="no", parent=self.root) and self.busy:
+            self.stop.set()
+            self.status.set("Stop requested. Wait for the current stage or Cloud verification to finish before closing.")
 
 
 def main() -> int:

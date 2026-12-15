@@ -9,7 +9,8 @@ from swotflow_lite.deferred_cleanup import BatchCleanup
 from swotflow_lite.handoff import finish_for_export, finishing_batch
 from swotflow_lite.grouped_runner import group_config, verify_group_outputs
 from swotflow_lite.grouping import HEMISPHERE
-from swotflow_lite.download_recovery import batch_attempts, pending_source
+from swotflow_lite.download_recovery import pending_source
+from swotflow_lite.unattended import RecoveryQueue
 from swotflow_lite.project import cleanup_overlap_enabled, write_json
 from swotflow_lite.streaming import ReadyMosaics
 from swotflow.processing.mosaic import parse_config as mosaic_config
@@ -146,6 +147,10 @@ def run_pipeline(project, plan, stop, progress, meter):
             return False
         return True
 
+    def before_nasa_wait():
+        cleanup.join()
+        return settle()
+
     def start_next_download():
         nonlocal early
         if cleanup.owner is not None:
@@ -196,7 +201,8 @@ def run_pipeline(project, plan, stop, progress, meter):
         pipeline.update(state="running", detail="One batch ahead on local disk.")
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
-            for number, batch, retry in batch_attempts(batches, project.config["lite"].get("retry_groups", False)):
+            recovery = RecoveryQueue(project, plan, stop, progress)
+            for number, batch, retry in recovery.attempts(before_nasa_wait, lambda: early is None or early.foreground.is_set()):
                 if cleanup.owner is not None and cleanup.future.done():
                     cleanup.join()
                 if stop.is_set() or finishing_batch(stop):
@@ -274,7 +280,7 @@ def run_pipeline(project, plan, stop, progress, meter):
                             record(batch, "paused", state.stop_reason or "Local stage paused.")
                             outcome = "paused"
                             break
-                        deferred = pending_source(state, batch, retry)
+                        deferred = pending_source(state, batch, retry, recovery)
                         if deferred:
                             record(batch, *deferred)
                             from swotflow_lite.partial_batch import prepare_siblings

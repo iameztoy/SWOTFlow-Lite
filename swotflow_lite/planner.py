@@ -160,14 +160,14 @@ def check_source_partition(snapshot: dict, expected: dict, batches: list[dict], 
                          "The previous plan was preserved.")
 
 
-def build_plan(project: object, progress: Callable[[str], None] = lambda _: None, *, on_progress=None) -> dict:
+def build_plan(project: object, progress: Callable[[str], None] = lambda _: None, *, on_progress=None, stop=None) -> dict:
     """Persist every NASA scan and reuse immutable batches on explicit refresh."""
     from swotflow.project.lock import automation_lock
     with lite_lock(project.root), automation_lock(project.root):
-        return _build_plan(project, progress, on_progress=on_progress)
+        return _build_plan(project, progress, on_progress=on_progress, stop=stop)
 
 
-def _build_plan(project: object, progress: Callable[[str], None], *, on_progress=None) -> dict:
+def _build_plan(project: object, progress: Callable[[str], None], *, on_progress=None, stop=None) -> dict:
     """Build under project locks; failed searches never replace the old plan."""
     config, root = project.config, project.root
     validate(config)
@@ -196,7 +196,11 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
                 remaining = (time.monotonic() - started) * (search_total - scanned) / scanned if scanned else None
                 on_progress(Progress("Catalogue searches", scanned, search_total, f"{token} · {start} to {end}", remaining))
             progress(f"NASA catalogue: {token} ({', '.join(tiles)}), {start} to {end}")
-            preview = build_download_preview(parse_config(scope, root))
+            if stop is not None and stop.is_set():
+                raise InterruptedError("Catalogue planning stopped. Previous plan preserved.")
+            from swotflow_lite.unattended import search_with_recovery
+            preview = search_with_recovery(lambda: build_download_preview(parse_config(scope, root)),
+                f"{token} {start} to {end}", progress, stop if config["lite"].get("unattended_recovery") else None)
             snapshot = CatalogHistory(root/"00_logs/nasa_catalog_history.sqlite3").snapshot(preview.history_scan_id)
             if snapshot["status"] != "complete":
                 raise ValueError("NASA search is incomplete; no processing plan was replaced.")
@@ -225,6 +229,8 @@ def _build_plan(project: object, progress: Callable[[str], None], *, on_progress
                               "preferred_files": sum(source_tile(g.file_name)==tile for g in preview.selected_granules),
                               "all_candidates": sum(source_tile(g.file_name)==tile for g in preview.granules)})
             scanned += 1
+    if stop is not None and stop.is_set():
+        raise InterruptedError("Catalogue planning stopped. Previous plan preserved.")
     if grouping_mode == HEMISPHERE:
         protect_started_groups(old, batches)
     plan = {"schema_version": 1, "science": signature,

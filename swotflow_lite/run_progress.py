@@ -86,7 +86,7 @@ class RunProgressPanel(ttk.Frame):
                 self.stage_bar.grid_remove()
             description = description.replace("\t", " ")[:100]
             self.detail.set(" · ".join(v for v in (self.batch, line, description) if v))
-        elif message.startswith(("Waiting for ", "Local storage limit:", "Batch retained for review:")):
+        elif message.startswith(("Waiting for ", "Retrying NASA", "Local storage limit:", "Batch retained for review:")):
             self.stage_bar.grid_remove()
             self.detail.set(message)
 

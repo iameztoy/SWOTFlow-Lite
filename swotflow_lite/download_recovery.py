@@ -5,7 +5,7 @@ from collections.abc import Iterator
 def batch_attempts(batches: list[dict], retry_groups=False) -> Iterator[tuple[int, dict, bool]]:
     """Keep normal batch order. Retry each deferred window at most once per invocation."""
     def eligible(batch):
-        if batch["state"] == "download_pending":
+        if batch["state"] == "download_pending" and not batch.get("nasa_retry"):
             return True
         names = batch.get("unverified_sources")
         return (retry_groups and batch["state"] in {"source_read_pending", "mosaic_pending"}
@@ -21,7 +21,7 @@ def batch_attempts(batches: list[dict], retry_groups=False) -> Iterator[tuple[in
             yield number, batch, True
 
 
-def pending_source(state, batch: dict, retry: bool) -> tuple[str, str] | None:
+def pending_source(state, batch: dict, retry: bool, recovery=None) -> tuple[str, str] | None:
     """Use the current download receipt. Annual accounting can also report its consequences."""
     if state.stopped or not state.preflight_ok:
         return None
@@ -39,13 +39,28 @@ def pending_source(state, batch: dict, retry: bool) -> tuple[str, str] | None:
             batch["local_holds"] = {result.stage: list(names)}
             return ("source_read_pending" if result.stage == "extract" else "mosaic_pending",
                     f"Affected mosaic groups are held for review and Resume. {result.message}")
-        if result.stage != "download" or not result.retry_source_download:
+        if result.stage != "download":
             return None
         names = result.unverified_sources
         if not batch["expected"].keys() >= set(names):
             return None  # A changed selection needs review against the saved plan.
         batch["unverified_sources"] = list(names)
-        batch["local_holds"] = {"download": list(names)}
+        if names:
+            batch["local_holds"] = {"download": list(names)}
+        # A failed catalogue scan cannot clear earlier named gaps or authorize
+        # sibling processing. An empty unverified_sources list blocks siblings.
+        # Always preserve named failures, even if a single non-network error
+        # prevents the rest of the window from being retried automatically.
+        if recovery is not None and recovery.enabled:
+            issue = getattr(result, "nasa_issue", "")
+            if issue == "action":
+                return None
+            if (issue == "temporary" and names) or (issue == "catalogue" and not names):
+                return "download_pending", f"{recovery.schedule(batch, result)} {result.message}"
+            if issue == "review" and names and not result.retry_source_download:
+                return "attention", f"Held for review. Continuing other complete groups. {result.message}"
+        if not result.retry_source_download:
+            return None
         next_step = ("Still pending. Start / Resume retries this window." if retry else
                      "Continuing other batches; this window is queued for one catch-up attempt.")
         if not names:

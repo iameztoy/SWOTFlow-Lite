@@ -26,6 +26,13 @@ def on_run_exit(project, automatic, plan, stop, progress):
         write_json(project.root / "00_logs/lite_plan.json", plan)
         progress(detail)
     finally:
+        from swotflow_lite.unattended import end_schedules
+        if end_schedules(plan):
+            from swotflow_lite.project import write_json
+            try:
+                write_json(project.root / "00_logs/lite_plan.json", plan)
+            except OSError as exc:
+                progress(f"Could not clear the displayed retry times ({type(exc).__name__}). No retries are active.")
         if (automatic and (failed or stop.is_set()) and project.config["lite"].get("recover_staging", True)
                 and project.config.get("cloud_upload", {}).get("delete_after_verification", True)):
             try:

@@ -1,5 +1,12 @@
 # Release history
 
+## 0.21.0 - 15 December 2026
+
+- **Process → Unattended recovery** is optional and starts off. It retries temporary NASA catalogue and transfer failures after 1, 5, 15 and 30 minutes, then hourly while the app stays open. It respects server delays and limits requests during a sustained outage.
+- Complete groups can proceed while affected groups wait. **Statistics → Project integrity** keeps the outstanding filenames. The batches table shows the scheduled retry in UTC. Stop and project transfer requests interrupt the wait.
+- Cancelling Google consent preserves an existing authorization. Cloud explains how to check it and when to sign in again. Closing an active window now asks before requesting a stop.
+- Existing projects keep their plans, source checks, raster processing, metadata, task identities, storage limits and cleanup rules. See the [preflight checklist](docs/lite-setup.md#unattended-recovery).
+
 ## 0.20.0 - 14 December 2026
 
 - **SWOTFlow** opens on an illustrated Home page with shortcuts to create, open or import a project. Existing Lite installations use the same launcher and updater.
