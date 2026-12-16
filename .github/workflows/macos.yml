@@ -27,11 +27,11 @@ jobs:
           bash macos/Start_SWOTFlow.command --version
       - name: Native GUI, Keychain and updates
         timeout-minutes: 3
-        run: .venv/bin/python -B -m tests.run_suite tests.test_macos tests.test_lite_app
+        run: .venv/bin/python -B -m tests.run_suite tests.test_macos tests.test_lite_app tests.test_lite_app_updates
       - name: Settings, checkpoint transfers and recovery
         if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |
-          .venv/bin/python -B -m tests.run_suite tests.test_lite_settings tests.test_lite_portable tests.test_lite_streaming tests.test_lite_v021 tests.test_lite_earthdata
+          .venv/bin/python -B -m tests.run_suite tests.test_lite_settings tests.test_lite_portable tests.test_lite_streaming tests.test_lite_v021 tests.test_lite_earthdata tests.test_lite_statistics
       - name: Synthetic netCDF extraction, mosaics and cleanup
         if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |

@@ -68,6 +68,8 @@ class MacBoundaries(unittest.TestCase):
             "files": ["expected.nc"]})
         with mock.patch.object(portable, "local_gdal", return_value=sys.executable):
             self.assertEqual(settings_ui._suggest_gdal(exe), sys.executable)
+            if os.name != "nt":
+                self.assertEqual(settings_ui._suggest_gdal(r".conda\swot_gdal\python.exe"), sys.executable)
             self.assertEqual(settings_ui._suggest_gdal(str(self.home / "bin/python")), str(self.home / "bin/python"))
 
     def test_mac_update_checks_the_additional_requirements_only_on_mac(self):

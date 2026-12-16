@@ -1,5 +1,6 @@
 """Settings-only templates are independent of project checkpoint transfers."""
 from copy import deepcopy
+import os
 from pathlib import Path, PureWindowsPath
 import sqlite3
 import tkinter as tk
@@ -11,8 +12,8 @@ from swotflow_lite.grouping import HEMISPHERE
 
 def _suggest_gdal(saved: str) -> str:
     """A settings file from another platform must use a local interpreter."""
-    native = Path(saved)
-    if (PureWindowsPath(saved).drive or saved.startswith("/")) and not native.is_absolute():
+    windows_path = bool(PureWindowsPath(saved).drive) or "\\" in saved or saved.lower().endswith(".exe")
+    if (os.name != "nt" and windows_path) or (os.name == "nt" and saved.startswith("/")):
         from swotflow_lite.portable import local_gdal
         return local_gdal()
     return saved

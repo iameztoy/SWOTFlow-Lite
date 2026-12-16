@@ -27,7 +27,8 @@ def fixture(version, char, *, bad_import=False, startup_failure=False):
            f"def main():\n Path(os.environ['LITE_MARKER']).write_text('{version}')\n"
            f" return {boot.STARTUP_FAILED if startup_failure else 0}\n")
     files = {"swotflow_lite/__init__.py": f'__version__ = "{version}"\n'.encode(),
-             "swotflow_lite/app.py": app.encode(), "requirements.txt": b"# No test dependencies\n"}
+             "swotflow_lite/app.py": app.encode(), "requirements.txt": b"# No test dependencies\n",
+             "macos/requirements.txt": b"# No test dependencies\n"}
     listing, content = github_archive(release, files)
     return release, listing, content, files
 
@@ -47,7 +48,7 @@ class ApplicationUpdates(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="Lite update test ")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name) / "old app"
+        self.root = Path(temp.name).resolve() / "old app"
         self.root.mkdir()
         self.profile = Path(temp.name) / "profile"
         self.marker = Path(temp.name) / "launched.txt"
