@@ -64,6 +64,10 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     """Create an independent project with native grids and fresh history."""
     from swotflow_lite.update_boot import installation_root, update_store
     install = installation_root()
+    if os.name != "nt":
+        # macOS aliases /var and /private/var. Save the same physical root that
+        # the relocation guard checks when opening this project again.
+        root = root.resolve()
     if any(root.resolve().is_relative_to(path.resolve())
            for path in (APP_ROOT, install, update_store(install))):
         raise ValueError("Choose a data folder outside the application checkout.")

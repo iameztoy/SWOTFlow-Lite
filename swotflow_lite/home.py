@@ -1,7 +1,9 @@
 """An offline, static mission poster. All artwork is drawn by Tk on resize."""
 import math
 import random
+import sys
 import tkinter as tk
+from tkinter import ttk
 
 from swotflow_lite import __version__
 
@@ -24,6 +26,8 @@ def poster(canvas, width, height):
     def box(color, *pts):
         canvas.create_rectangle(*coords(*pts), fill=color, outline="")
     def label(x, y, value, size, color=PAPER, face="Consolas", bold=False):
+        if sys.platform == "darwin":
+            face = "Menlo" if face == "Consolas" else "Helvetica"
         canvas.create_text(x*sx, y*sy, text=value, anchor="nw", fill=color,
                            font=(face, -max(10, int(min(sx, sy*1.17)*size)), "bold" if bold else "normal"))
     for i, tint in enumerate(("#102941", "#173953", "#23546a", "#49778a", "#b58178", "#f79463")):
@@ -117,9 +121,12 @@ class Home(tk.Frame):
         for title, command, background, foreground in (
                 ("Open project",app.open,MINT,INK), ("New project",app.new,PAPER,INK),
                 ("Import checkpoint",app.transfer.import_archive,"#24465d",PAPER)):
-            btn = tk.Button(actions, text=title, command=go(command), font=("Segoe UI",11,"bold"),
-                            bg=background, fg=foreground, relief="flat", borderwidth=0,
-                            activebackground="#ffb479", activeforeground=INK, cursor="hand2", padx=19, pady=9)
+            if sys.platform == "darwin":
+                btn = ttk.Button(actions, text=title, command=go(command), padding=(12, 6))
+            else:
+                btn = tk.Button(actions, text=title, command=go(command), font=("Segoe UI",11,"bold"),
+                                bg=background, fg=foreground, relief="flat", borderwidth=0,
+                                activebackground="#ffb479", activeforeground=INK, cursor="hand2", padx=19, pady=9)
             btn.pack(side="left", padx=(18,0), pady=16)
             app.buttons.append(btn)
         self.canvas = tk.Canvas(self, highlightthickness=0, bg=INK, width=1, height=1)

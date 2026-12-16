@@ -151,8 +151,34 @@ class MacBoundaries(unittest.TestCase):
                     backend.delete_password(macos_keychain._SERVICE, macos_keychain._ACCOUNT)
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires the native app and GDAL installation")
+    def test_aqua_quit_and_small_trackpad_events(self):
+        import tkinter as tk
+        from types import SimpleNamespace
+        from swotflow_lite.app import LiteApp, _mac_scroll
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        app = LiteApp(root, auto_statistics=False)
+        self.assertEqual(root.tk.call("tk", "windowingsystem"), "aqua")
+        form = app.tabs["Process"]
+        with mock.patch.object(form.master, "yview_scroll") as scroll:
+            _mac_scroll(SimpleNamespace(widget=form, delta=1))
+            scroll.assert_called_once_with(-1, "units")
+        app.busy = True
+        with mock.patch("swotflow_lite.app.messagebox.askyesno", return_value=False) as confirm:
+            root.tk.call("tk::mac::Quit")
+            confirm.assert_called_once()
+            self.assertFalse(app.stop.is_set())
+        for token in root.tk.call("after", "info"):
+            root.after_cancel(token)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires the native app and GDAL installation")
     def test_new_mac_project_uses_the_installed_runtime_across_updates(self):
-        job = project.create(self.home / "project", "Fresh Mac")
+        alias = self.home / "alias"
+        alias.symlink_to(self.home, target_is_directory=True)
+        job = project.create(alias / "project", "Fresh Mac")
+        self.assertEqual(project.open_project(alias / "project").root, self.home / "project")
+        self.assertEqual(project.open_project(self.home / "project").root, job.root)
         exe = Path(job.config["gdal"]["python"])
         self.assertEqual(exe, update_boot.installation_root() / gdal.DEFAULT_GDAL_PYTHON)
         check = gdal.check_gdal_runtime(exe)

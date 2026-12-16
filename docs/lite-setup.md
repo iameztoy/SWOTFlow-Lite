@@ -2,17 +2,17 @@
 
 SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher and existing project folders still use the Lite name.
 
-[First installation](#first-installation) · [First project](#project-and-plan) · [Statistics and recovery](#statistics-and-recovery) · [Move a project](project-transfer.md)
+[Windows setup](#first-installation) · [Mac setup](../macos/README.md) · [First project](#project-and-plan) · [Statistics and recovery](#statistics-and-recovery) · [Move a project](project-transfer.md)
 
 ## Updating the application
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2, v0.20.0 and v0.21.0 can use their saved plans in v0.22.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.22.0 can use their saved plans in v0.23.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
-The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your Windows user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.
+The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.
 
 ### Recover staging after an interrupted automatic run
 
@@ -21,6 +21,8 @@ In Cloud, keep **Remove verified Cloud staging copies** and **On interruption, r
 Statistics → Cloud records the affected asset, release time and state. **LOCAL_RETRY** means the bucket copy is absent and the verified local mosaic is waiting for transfer. On **Start / Resume**, Lite checks EE again and applies the staging cap to any new transfer. After a power loss, open the same project and resume when connected. This safeguard works on the computer running Lite.
 
 ## First installation
+
+On an Apple Silicon Mac, follow [Mac setup and launch](../macos/README.md) and then continue at [Project and plan](#project-and-plan). The steps below cover Windows.
 
 Download the **Source code (zip)** from the [latest release](https://github.com/iameztoy/SWOTFlow-Lite/releases/latest) and extract it to an application folder. Keep your data project in a separate folder so it survives application updates.
 
@@ -52,7 +54,7 @@ For project registration, billing and a private staging bucket, follow [the Goog
 3. Click **Check Cloud access**. This checks the configured bucket permissions and reads the destination image collection. The check submits no ingestion. Your account still needs permission to create Earth Engine assets there.
 4. Use **Start / Resume** for automatic processing, **Upload ready local mosaics** for finished local outputs, or the manual batch controls for TIFFs uploaded through Cloud Console. Reopen the same data project to resume.
 
-Google signs you in on its own website and asks you to grant Lite access to Cloud and Earth Engine. When you approve, the browser sends a one-time authorization code to Lite on the same computer. Lite exchanges it for tokens and uses short-lived access tokens for both services. On Windows the refresh credential is encrypted for your OS user and stored outside the data project. The app can renew access during long runs. To withdraw consent, use your Google Account’s third-party connections page.
+Google signs you in on its own website and asks you to grant Lite access to Cloud and Earth Engine. When you approve, the browser sends a one-time authorization code to Lite on the same computer. Lite exchanges it for tokens and uses short-lived access tokens for both services. The refresh credential stays outside the data project, encrypted with Windows user protection or a macOS Keychain key. The app can renew access during long runs. To withdraw consent, use your Google Account’s third-party connections page.
 
 Sign in on each computer that runs Lite. Existing projects keep their source history, pending task IDs, Statistics and cleanup records. If you previously used the CLI or a service account, choose a Google user with access to the same bucket and collection, then use Resume. A previously shared service-account key can be disabled or deleted in IAM if no other tool uses it.
 
@@ -78,7 +80,7 @@ The plan records candidates from both NASA catalogues and the processing version
 
 ### Sign in and reconnect
 
-The NASA sign-in normally lasts for this app session. For unattended restarts, select **Remember this NASA sign-in on this PC**. Windows protects the credentials for your Windows account and stores them outside the project. Set this up separately on each computer. **Forget saved NASA sign-in** removes the saved copy while allowing the active session to finish.
+The NASA sign-in normally lasts for this app session. For unattended restarts, select **Remember this NASA sign-in on this computer**. The saved copy stays outside the project, encrypted with Windows user protection or a macOS Keychain key. Set this up separately on each computer. **Forget saved NASA sign-in** removes the saved copy while allowing the active session to finish.
 
 SWOTFlow can reconnect after a temporary outage. **Process** shows the next attempt and **Stop after current stage** ends the wait. If NASA rejects a password, use **Authenticate NASA** again. If Google rejects a saved authorization, use **Cloud → Sign in with Google**. Verified originals and existing mosaics remain available to Resume. An incomplete group waits for recovery while other complete groups can proceed.
 
@@ -95,7 +97,7 @@ The original path is a reference. SWOTFlow creates fresh download, extraction, m
 
 ### Unattended recovery
 
-Before leaving a computer running, check **Cloud → Check Cloud access** and **Process → Authenticate NASA** on that PC. If you cancelled Google sign-in, SWOTFlow keeps any previous authorization. If the check succeeds, you can resume. If access was revoked or no sign-in was saved, choose **Sign in with Google**, approve in your browser and check again. A denied bucket or collection permission needs a permissions review.
+Before leaving a computer running, check **Cloud → Check Cloud access** and **Process → Authenticate NASA** on that computer. If you cancelled Google sign-in, SWOTFlow keeps any previous authorization. If the check succeeds, you can resume. If access was revoked or no sign-in was saved, choose **Sign in with Google**, approve in your browser and check again. A denied bucket or collection permission needs a permissions review.
 
 In **Process**, select **Unattended recovery** (off by default), choose **Project → Save settings** and use **Start / Resume**. You can keep your existing catalogue, preparation window, batch-ahead settings and staging limit. A temporary NASA catalogue or transfer failure gets another attempt after 1, 5, 15 and 30 minutes, then hourly. Server-requested delays and work already in progress may extend the wait. During an outage, small requests for outstanding files test whether normal transfers can resume.
 

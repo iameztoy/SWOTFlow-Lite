@@ -28,10 +28,27 @@ from swotflow_lite.zone_ui import ZonePanel
 from swotflow_lite.run_progress import RunProgressPanel
 
 
+def _mac_scroll(event):
+    """Aqua reports small trackpad deltas over the form's child widgets."""
+    widget = event.widget
+    while widget is not None:
+        if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox)):
+            return
+        if isinstance(widget, tk.Canvas):
+            if getattr(widget, "_scroll_form", False):
+                widget.yview_scroll(max(-10, min(10, -event.delta)), "units")
+            return
+        widget = getattr(widget, "master", None)
+
+
 class LiteApp:
     """Keep GUI mutation on the main thread and one project operation at a time."""
     def __init__(self, root: tk.Tk, *, auto_statistics: bool=True) -> None:
         self.root=root; self.project=None; self.busy=False
+        aqua = root.tk.call("tk", "windowingsystem") == "aqua"
+        if aqua:
+            root.createcommand("tk::mac::Quit", self.close)
+            root.bind("<MouseWheel>", _mac_scroll, add="+")
         self.auto_statistics=auto_statistics;self.stats_busy=False;self.stats_pending=False
         self.stats_started=0.0;self.stats_interval=60.0
         self.stats_generation=0;self.stats_last=0.0;self.active_project=None
@@ -66,7 +83,11 @@ class LiteApp:
             frame=ttk.Frame(canvas,padding=14); window=canvas.create_window((0,0),window=frame,anchor="nw")
             frame.bind("<Configure>",lambda e,c=canvas:c.configure(scrollregion=c.bbox("all")))
             canvas.bind("<Configure>",lambda e,c=canvas,w=window:c.itemconfigure(w,width=e.width))
-            canvas.bind("<MouseWheel>",lambda e,c=canvas:c.yview_scroll(int(-e.delta/120),"units"))
+            if aqua:
+                canvas._scroll_form = True
+                canvas.configure(yscrollincrement=6)
+            else:
+                canvas.bind("<MouseWheel>",lambda e,c=canvas:c.yview_scroll(int(-e.delta/120),"units"))
             frame.columnconfigure(1,weight=1); self.tabs[name]=frame
         self.vars={}
         self._project_tab(); self._process_tab(); self._cloud_tab(); self._statistics_tab()

@@ -1,5 +1,9 @@
 # Application source and local investigations
 
+## One desktop app for both platforms
+
+Keep the workflow in `swotflow/` and `swotflow_lite/`. Both launchers use `python -m swotflow_lite` and the same release tag. The [Mac setup](macos/README.md) only bootstraps the two native environments. Add shared Python requirements to the root file and Mac-only dependencies to `macos/requirements.txt`. Keep exact pins for the in-app updater. The Apple Silicon workflow exercises setup, Tk, Keychain, project transfers, recovery and offline GDAL fixtures. Keep test accounts synthetic and avoid live NASA, Google Cloud or Earth Engine calls.
+
 ## Lite releases and the one-time updater
 
 The in-app updater reads the latest published stable release in `iameztoy/SWOTFlow-Lite`. Use a tag such as `v0.14.0` that matches `swotflow_lite.__version__`. It uses GitHub's standard source archive for the tagged commit and checks each file against the Git tree. Future in-app updates need no custom release asset.

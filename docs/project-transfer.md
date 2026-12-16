@@ -1,6 +1,6 @@
 # Move a Lite project to another computer
 
-Install Lite v0.17.0 or later on both computers. You can move between drives with different letters. Import one working copy of the ZIP.
+Use the same release on both computers when possible. Windows transfers require Lite v0.17.0 or later. For transfers involving an [Apple Silicon Mac](../macos/README.md), use v0.23.0 or later on both. The receiving version must be at least as recent as the exporting version. Drive letters and project paths may differ. Import one working copy of the ZIP.
 
 1. On the sending computer, save any changes you want to carry and choose **Project → Export for another computer**. During processing, choose **Yes** to finish the current batch, wait for its admitted EE tasks and run enabled cleanup. This usually gives you a smaller archive. Choose **No** for an earlier checkpoint after the current stage. If you need to leave sooner while Lite waits, **Stop after current stage** keeps the outstanding work in the checkpoint. Lite shows file counts, estimated unpacked size and the last recorded upload states before you choose a ZIP filename.
 2. Save the ZIP outside the project. Lite takes consistent SQLite snapshots and streams the retained data into the archive. Existing local files stay in place. Once export succeeds, Lite holds this copy from further processing. You can still review its Statistics.

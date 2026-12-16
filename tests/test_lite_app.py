@@ -15,7 +15,7 @@ class LiteAppTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = Path(self.temp.name).resolve()
         with mock.patch.object(model, 'defaults_path', return_value=self.folder/'absent.json'):
             self.project = model.create(self.folder/'data', 'Test Lite')
         self.root = tk.Tk(); self.root.withdraw()

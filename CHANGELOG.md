@@ -1,5 +1,11 @@
 # Release history
 
+## 0.23.0 - 16 December 2026
+
+- **Apple Silicon Macs** can install from the same release ZIP as Windows. The [Mac guide](macos/README.md) includes setup, launch instructions and a first local run.
+- **Projects and updates** use the shared workflow. A Mac uses its local GDAL environment. When you import settings from another platform the preview suggests the receiving machine’s interpreter. Existing Windows projects keep their settings and history.
+- **macOS integration** protects saved sign-ins with Keychain and requests idle sleep prevention during desktop jobs. NASA source checks, raster processing, metadata, Resume, Statistics and cleanup rules stay the same.
+
 ## 0.22.0 - 15 December 2026
 
 - **Project → Export settings…** saves the current choices to a small JSON file. **Import settings…** opens a preview where you can choose a fresh project folder and review the GDAL path, Earth Engine collection and automatic start option.

@@ -48,8 +48,15 @@ make_env() {
     "$mamba" --no-rc create -q -y -p "$prefix" -c conda-forge "$@"
 }
 echo "Setting up the desktop environment…"
-make_env "$root/.venv" python=3.12 tk=8.6 pip
+make_env "$root/.conda/desktop" python=3.12 tk=8.6 pip
+if [[ ! -e "$root/.venv" ]]; then
+    "$root/.conda/desktop/bin/python" -E -m venv "$root/.venv"
+fi
 python="$root/.venv/bin/python"
+if [[ ! -f "$root/.venv/pyvenv.cfg" || ! -x "$python" ]]; then
+    echo "Setup found an unexpected .venv. Use a fresh app folder." >&2
+    exit 1
+fi
 "$python" -E -m pip install --disable-pip-version-check -q -r requirements.txt -r macos/requirements.txt
 "$python" -E -m pip check
 echo "Setting up the separate GDAL environment…"
@@ -60,8 +67,11 @@ import tkinter
 from cryptography.fernet import Fernet
 from keyring.backends.macOS import Keyring
 from swotflow.core.gdal import DEFAULT_GDAL_PYTHON, check_gdal_runtime
+from swotflow.earthengine.uploader import in_isolated_python_environment
 from swotflow_lite.app import LiteApp
 
+if not in_isolated_python_environment():
+    raise SystemExit("The desktop Python environment is not isolated.")
 print("Desktop:", platform.machine(), "Tk", tkinter.TkVersion)
 result = check_gdal_runtime(DEFAULT_GDAL_PYTHON.resolve())
 print(result.stdout)

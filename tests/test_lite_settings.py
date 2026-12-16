@@ -19,7 +19,7 @@ class SettingsTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         defaults = mock.patch.object(model, "defaults_path", return_value=self.root / "absent.json")
         defaults.start()
         self.addCleanup(defaults.stop)
