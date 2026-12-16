@@ -3,10 +3,14 @@ import ctypes
 from ctypes import wintypes
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 
 def protect(data: bytes, decrypt=False):
+    if sys.platform == "darwin":
+        from swotflow.core.macos_keychain import protect as macos_protect
+        return macos_protect(data, decrypt)
     if os.name != "nt":
         return data  # POSIX secret file is mode 0600 inside a mode 0700 directory.
     class Blob(ctypes.Structure):

@@ -8,22 +8,31 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Install using the Mac guide
+        id: setup
         run: |
           test "$(uname -m)" = arm64
           sw_vers
           bash macos/Setup_SWOTFlow.command
           bash macos/Start_SWOTFlow.command --version
+      - name: Native GUI, Keychain and updates
+        timeout-minutes: 3
+        run: .venv/bin/python -B -m tests.run_suite tests.test_macos tests.test_lite_app
       - name: Settings, checkpoint transfers and recovery
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |
-          .venv/bin/python -B -m tests.run_suite tests.test_lite_settings tests.test_lite_portable tests.test_lite_streaming tests.test_lite_v021.RecoveryTests.test_long_502_and_proxy_outage_retains_every_source_in_grouped_lookahead
+          .venv/bin/python -B -m tests.run_suite tests.test_lite_settings tests.test_lite_portable tests.test_lite_streaming tests.test_lite_v021 tests.test_lite_earthdata
       - name: Synthetic netCDF extraction, mosaics and cleanup
-        if: success() || failure()
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |
-          .conda/swot_gdal/bin/python -B -m tests.run_suite tests.test_lite_partial_batch tests.test_lite_grouped_rasters
+          .conda/swot_gdal/bin/python -B -m tests.run_suite tests.test_lite_partial_batch tests.test_lite_grouped_rasters tests.test_lite_v021.RecoveryTests.test_return_of_service_completes_only_held_group_and_resume_is_idle

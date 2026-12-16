@@ -1,4 +1,4 @@
-"""Stable Windows/ZIP launcher. An update selects another complete application directory."""
+"""Shared ZIP launcher. An update selects another complete application directory."""
 from __future__ import annotations
 
 import hashlib

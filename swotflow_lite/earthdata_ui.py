@@ -16,7 +16,7 @@ class SignInDialog(simpledialog.Dialog):
         self.password = ttk.Entry(frame, show="•", width=34)
         self.password.grid(row=1, column=1, padx=8, pady=4)
         self.remember = tk.BooleanVar(self, value=False)
-        remember = ttk.Checkbutton(frame, text="Remember this NASA sign-in on this PC",
+        remember = ttk.Checkbutton(frame, text="Remember this NASA sign-in on this computer",
                                    variable=self.remember)
         remember.grid(row=2, column=0, columnspan=2, sticky="w", pady=6)
         if not session.credentials.supported:
@@ -62,10 +62,10 @@ def prompt(app):
         try:
             if action == "forget":
                 session.forget()
-                message = "Saved NASA sign-in removed from this PC. An active session can finish."
+                message = "Saved NASA sign-in removed from this computer. An active session can finish."
             else:
                 session.sign_in(login, remember)
-                message = ("NASA sign-in succeeded and is saved for this Windows user."
+                message = ("NASA sign-in succeeded and is saved for your user account on this computer."
                            if remember else "NASA sign-in succeeded for this session.")
             result = True, message
         except Exception as error:

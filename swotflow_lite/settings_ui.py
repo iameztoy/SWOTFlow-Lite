@@ -1,12 +1,21 @@
 """Settings-only templates are independent of project checkpoint transfers."""
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sqlite3
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from swotflow_lite import settings_template as templates
 from swotflow_lite.grouping import HEMISPHERE
+
+
+def _suggest_gdal(saved: str) -> str:
+    """A settings file from another platform must use a local interpreter."""
+    native = Path(saved)
+    if (PureWindowsPath(saved).drive or saved.startswith("/")) and not native.is_absolute():
+        from swotflow_lite.portable import local_gdal
+        return local_gdal()
+    return saved
 
 
 class SettingsControls:
@@ -90,7 +99,7 @@ class ImportPreview(simpledialog.Dialog):
         line(5, "Staging", staging if cloud["bucket"] else "Not configured")
         ttk.Separator(pane).grid(row=6, column=0, columnspan=3, sticky="ew", pady=9)
         self.target = tk.StringVar(self, str(self.folder or "Choose an empty folder…"))
-        self.gdal = tk.StringVar(self, data["gdal"]["python"])
+        self.gdal = tk.StringVar(self, _suggest_gdal(data["gdal"]["python"]))
         self.collection = tk.StringVar(self, data["destination_parent"])
         for row, title, value in ((7, "New project", self.target), (8, "GDAL Python", self.gdal),
                                   (9, "EE collection", self.collection)):
@@ -108,7 +117,7 @@ class ImportPreview(simpledialog.Dialog):
         ttk.Checkbutton(pane, text="Start automatically after a successful Catalogue / plan",
                         variable=self.start).grid(row=10, column=0, columnspan=3, sticky="w", pady=(9, 3))
         ttk.Label(pane, wraplength=600, text=(
-            "Use a trusted GDAL Python on this PC and an empty collection for a new run. "
+            "Use a trusted GDAL Python on this computer and an empty collection for a new run. "
             "Project folders, history and Statistics start fresh. This import only saves settings. "
             "To continue an existing run, use Open project or Import project checkpoint.")).grid(
                 row=11, column=0, columnspan=3, sticky="w", pady=4)
@@ -128,7 +137,7 @@ class ImportPreview(simpledialog.Dialog):
             self.folder_entry.xview_moveto(1)
 
     def choose_python(self):
-        path = filedialog.askopenfilename(parent=self, title="Choose this PC’s GDAL Python executable")
+        path = filedialog.askopenfilename(parent=self, title="Choose the local GDAL Python executable")
         if path:
             self.gdal.set(path)
 

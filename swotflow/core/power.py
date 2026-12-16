@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import platform
+import subprocess
+import sys
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Iterator
@@ -20,6 +23,26 @@ ES_DISPLAY_REQUIRED = 0x00000002
 
 
 @contextmanager
+def macos_activity() -> Iterator[None]:
+    """Cover an entire desktop job, including the intervals between worker processes."""
+    if sys.platform != "darwin":
+        yield
+        return
+    with subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as helper:
+        try:
+            yield
+        finally:
+            if helper.poll() is None:
+                helper.terminate()
+                try:
+                    helper.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    helper.kill()
+
+
+@contextmanager
 def keep_system_awake(
     *,
     enabled: bool = True,
@@ -30,8 +53,7 @@ def keep_system_awake(
     On Windows this prevents automatic system sleep for the current process
     thread until the context exits. It cannot prevent manual shutdown, forced
     restart, power loss, or all vendor-specific network power-saving behavior.
-    Non-Windows platforms currently use a no-op context so the workflow remains
-    portable without adding platform-specific dependencies.
+    The macOS desktop holds one assertion across all stages in macos_activity.
     """
     if not enabled or platform.system().lower() != "windows":
         yield

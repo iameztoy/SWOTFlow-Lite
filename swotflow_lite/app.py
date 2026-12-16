@@ -13,6 +13,7 @@ from tkinter import ttk, filedialog, messagebox
 import webbrowser
 
 from swotflow.earthengine.cloud.config import CloudConfig, project_id_error
+from swotflow.core.power import macos_activity
 from swotflow.paths import APP_ROOT
 from swotflow.project.model import save_project
 from swotflow.processing.download import normalize_utm_tiles
@@ -741,7 +742,8 @@ class LiteApp:
         self.run_progress.start(label)
         def background() -> None:
             try:
-                result = task(project)
+                with macos_activity():
+                    result = task(project)
                 message = result if completion_message else label+" finished. Review pending/attention counts."
                 if cloud and project and label not in {"Google sign-in", "Checking Cloud access"}:
                     from swotflow_lite.integrity import remaining_cleanup, cleanup_message

@@ -145,7 +145,10 @@ def online_payload(release: Release) -> tuple[dict, bytes]:
 
 _REQUIREMENTS_CHECK = """
 import importlib.metadata as md, pathlib, re, sys
-for line in pathlib.Path('requirements.txt').read_text(encoding='utf-8').splitlines():
+files = ['requirements.txt']
+if sys.platform == 'darwin':
+    files.append('macos/requirements.txt')
+for line in (line for path in files for line in pathlib.Path(path).read_text(encoding='utf-8').splitlines()):
     line = line.partition('#')[0].strip()
     if not line:
         continue
@@ -175,8 +178,9 @@ def check_runtime(app: Path, base_python: Path, release: Release, progress) -> N
         if run_command([base_python, "-m", "venv", environment], app, 180):
             raise ValueError("The separate update environment could not be created.")
         python = boot.environment_python(environment)
+        extra = ["-r", app / "macos/requirements.txt"] if sys.platform == "darwin" else []
         if run_command([python, "-m", "pip", "install", "--no-input", "--disable-pip-version-check",
-                        "-r", app / "requirements.txt"], app, 1200):
+                        "-r", app / "requirements.txt", *extra], app, 1200):
             raise ValueError("The update's Python packages could not be installed. Check your approved package network and retry.")
         if run_command([python, "-m", "pip", "check"], app, 90):
             raise ValueError("The new release's dependencies did not pass pip check.")

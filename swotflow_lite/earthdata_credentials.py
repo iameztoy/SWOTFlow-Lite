@@ -1,7 +1,8 @@
-"""Optional, per-Windows-user Earthdata credentials, outside every Lite project."""
+"""Optional, per-user Earthdata credentials outside every Lite project."""
 from dataclasses import dataclass
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 
@@ -21,11 +22,13 @@ class CredentialFile:
 
     @property
     def supported(self):
-        return os.name == "nt" and bool(os.environ.get("LOCALAPPDATA"))
+        return sys.platform == "darwin" or (os.name == "nt" and bool(os.environ.get("LOCALAPPDATA")))
 
     def location(self):
         if not self.supported:
-            raise RuntimeError("Remembering NASA sign-in requires Windows user protection.")
+            raise RuntimeError("Remembering NASA sign-in requires Windows user protection or macOS Keychain.")
+        if sys.platform == "darwin":
+            return self.path or Path.home() / ".config" / "SWOTFlowLite" / "earthdata-signin" / "login.enc"
         return self.path or Path(os.environ["LOCALAPPDATA"]) / "SWOTFlowLite" / "earthdata-signin" / "login.dpapi"
 
     def exists(self):
@@ -40,7 +43,7 @@ class CredentialFile:
                 raise ValueError
             return Login(data["username"], data["password"])
         except (OSError, ValueError, KeyError, TypeError):
-            raise RuntimeError("Windows could not read the saved credentials. NASA sign-in required. Open Process → Authenticate NASA.") from None
+            raise RuntimeError("Could not read the saved credentials. NASA sign-in required. Open Process → Authenticate NASA.") from None
 
     def save(self, login):
         path = self.location()
