@@ -1,5 +1,18 @@
 """Schedule one catch-up pass for incomplete NASA downloads within a Lite run."""
 from collections.abc import Iterator
+import signal
+
+
+def decoder_crashed(result) -> bool:
+    """Only native worker crashes, never a stop, disk guard or validation failure."""
+    # Unix SIGSEGV / SIGBUS / SIGABRT and Windows access violation / stack overflow.
+    # subprocess can expose a Windows NTSTATUS as either a signed or unsigned int.
+    code = getattr(result, "return_code", None)
+    signals = {-signal.SIGSEGV, -signal.SIGABRT}
+    if hasattr(signal, "SIGBUS"):
+        signals.add(-signal.SIGBUS)
+    return (result.stage in {"extract", "mosaic"} and isinstance(code, int)
+            and (code in signals or (code & 0xFFFFFFFF) in {0xC0000005, 0xC00000FD}))
 
 
 def batch_attempts(batches: list[dict], retry_groups=False) -> Iterator[tuple[int, dict, bool]]:
@@ -39,6 +52,13 @@ def pending_source(state, batch: dict, retry: bool, recovery=None) -> tuple[str,
             batch["local_holds"] = {result.stage: list(names)}
             return ("source_read_pending" if result.stage == "extract" else "mosaic_pending",
                     f"Affected mosaic groups are held for review and Resume. {result.message}")
+        if decoder_crashed(result):
+            # There is no trustworthy list of failed files. Do not select a
+            # subset or undo any already committed, complete-group receipts.
+            batch["unverified_sources"] = []
+            batch.setdefault("local_holds", {}).setdefault(result.stage, [])
+            return ("attention", f"{result.stage} worker exited unexpectedly ({result.return_code}). "
+                    "Unfinished groups in this batch are held for Resume. Other batches can continue.")
         if result.stage != "download":
             return None
         names = result.unverified_sources
@@ -51,14 +71,20 @@ def pending_source(state, batch: dict, retry: bool, recovery=None) -> tuple[str,
         # sibling processing. An empty unverified_sources list blocks siblings.
         # Always preserve named failures, even if a single non-network error
         # prevents the rest of the window from being retried automatically.
+        issue = getattr(result, "nasa_issue", "")
+        # A partial response after one sign-in refresh may have left just
+        # one named source unavailable. Keep its bounded catch-up, without
+        # scheduling access failures on the indefinite outage timer.
+        if issue == "action" and (not result.retry_source_download or not names
+                                  or set(names) == batch["expected"].keys()):
+            return None
+        # A named checksum/size failure is isolated even if the user did
+        # not opt into waiting through service outages.
+        if issue == "review" and names and not result.retry_source_download:
+            return "attention", f"Held for review. Continuing other complete groups. {result.message}"
         if recovery is not None and recovery.enabled:
-            issue = getattr(result, "nasa_issue", "")
-            if issue == "action":
-                return None
             if (issue == "temporary" and names) or (issue == "catalogue" and not names):
                 return "download_pending", f"{recovery.schedule(batch, result)} {result.message}"
-            if issue == "review" and names and not result.retry_source_download:
-                return "attention", f"Held for review. Continuing other complete groups. {result.message}"
         if not result.retry_source_download:
             return None
         next_step = ("Still pending. Start / Resume retries this window." if retry else

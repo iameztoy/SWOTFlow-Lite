@@ -146,10 +146,34 @@ class RecoveryTests(unittest.TestCase):
         receipt.retry_source_download = False
         receipt.message = "unexpected"
         self.assertEqual(pending_source(state, batch, False, queue)[0], "attention")
+        self.assertEqual(pending_source(state, batch, False)[0], "attention")
+        receipt.nasa_issue = "action"
+        receipt.retry_source_download = True
+        self.assertIsNone(pending_source(state, batch, False))
+        partial = {"expected": {"held": "hash", "good": "other"}}
+        self.assertEqual(pending_source(state, partial, False, queue)[0], "download_pending")
+        self.assertEqual(partial["local_holds"], {"download": ["held"]})
         receipt.nasa_issue = "temporary"
         receipt.unverified_sources = ["different"]
         self.assertIsNone(pending_source(state, batch, False, queue))
         queue.schedule.assert_not_called()
+
+    def test_unlocated_decode_failure_never_authorizes_a_partial_group(self):
+        from swotflow.processing.extract import source_decode_error
+        from swotflow_lite.partial_batch import available_groups
+        self.assertTrue(source_decode_error(RuntimeError("netCDF: HDF error")))
+        self.assertFalse(source_decode_error(RuntimeError("No space left on device")))
+        result = SimpleNamespace(stage="extract", status="failed", return_code=-1073741819, unreadable_sources=[])
+        state = SimpleNamespace(stopped=False, preflight_ok=True, stage_results=[result])
+        batch = {"expected":{"a":"first","b":"second"}}
+        self.assertEqual(pending_source(state, batch, False)[0], "attention")
+        self.assertFalse(available_groups(batch))
+        for code in (1, 2, -2, -9, -15, 130):
+            result.return_code = code
+            self.assertIsNone(pending_source(state, batch, False))
+        result.return_code = -11
+        state.stopped = True
+        self.assertIsNone(pending_source(state, batch, False))
 
     def test_interrupted_catalogue_keeps_prior_gaps_and_blocks_sibling_processing(self):
         from swotflow_lite.partial_batch import available_groups

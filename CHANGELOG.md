@@ -1,5 +1,11 @@
 # Release history
 
+## 0.23.1 - 16 December 2026
+
+- **Automatic recovery** keeps a failed Earth Engine lookup or isolated transfer rejection from holding up unrelated mosaics. Later attempts recheck staged copies and retain the same request ID for uncertain submissions.
+- **Local processing** holds incomplete groups on named download or raster read failures. A native decoder crash with no file diagnosis leaves the unfinished batch for review and Resume.
+- **Statistics** shows the failure stage, time and retry counts. Existing projects keep their plans, source checks, metadata, disk reserve and staging limits. See [recovery instructions](docs/lite-setup.md#what-happens-if-a-file-fails).
+
 ## 0.23.0 - 16 December 2026
 
 - **Apple Silicon Macs** can install from the same release ZIP as Windows. The [Mac guide](macos/README.md) includes setup, launch instructions and a first local run.

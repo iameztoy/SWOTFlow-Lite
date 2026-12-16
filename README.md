@@ -2,7 +2,7 @@
 
 Build **100 m water surface elevation mosaics** from NASA’s SWOT observations of rivers, lakes and reservoirs. Save GeoTIFFs for your GIS or publish a time series to **Google Earth Engine**.
 
-**[Download v0.23.0 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.23.0.zip)** · [Windows](#start-on-windows) · [Mac](macos/README.md) · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
+**[Download v0.23.1 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.23.1.zip)** · [Windows](#start-on-windows) · [Mac](macos/README.md) · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
 
 <p align="center">
   <img src="docs/swotflow-home.png" width="760" alt="SWOTFlow Home on Windows. A satellite scans a winding river at sunset. Open an existing project, create one or import a checkpoint.">
@@ -18,7 +18,9 @@ Choose tiles on the map and set a date range. SWOTFlow checks each input, preser
 2. Run `.\Setup_SWOTFlow_Lite.ps1` once. Open `Start_SWOTFlow_Lite.cmd` to launch the app.
 3. Choose **New project** and save your data outside the app folder. [Plan your first run](docs/lite-setup.md#project-and-plan) or [configure Earth Engine uploads](docs/cloud-upload-setup.md).
 
-## New in [v0.23.0](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.23.0) · Apple Silicon
+## New in [v0.23.1](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.23.1) · Automatic recovery
+
+If Earth Engine can’t confirm a single upload, SWOTFlow can [queue it for retry](docs/lite-setup.md#what-happens-if-a-file-fails) while independent batches continue. Track the affected files in **Statistics → Project integrity → Recovery queue**.
 
 Follow the [Mac setup guide](macos/README.md) to install and launch SWOTFlow from the same ZIP. Both platforms share the processing code. [Move a project](docs/project-transfer.md) to continue with its history or [reuse settings](docs/lite-setup.md#reuse-project-settings) to start fresh.
 

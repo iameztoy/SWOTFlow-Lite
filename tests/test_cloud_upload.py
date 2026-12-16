@@ -719,6 +719,17 @@ class ResumableHTTPTests(unittest.TestCase):
         self.t.request.assert_called_once_with("POST", "https://earthengine.googleapis.com/v1/projects/example/image:import",
             action="EE ingestion request", json={"requestId":"same-request", "imageManifest":manifest, "overwrite":False})
 
+    def test_truncated_accepted_response_is_an_interruption_with_saved_request_identity(self):
+        from swotflow.earthengine.cloud.transport import TransferInterrupted
+        response = self.response(200, {})
+        response.json = mock.Mock(side_effect=ValueError("private response body"))
+        self.t.config = replace(self.t.config, project="example")
+        self.t.request = mock.Mock(return_value=response)
+        with self.assertRaises(TransferInterrupted) as caught:
+            self.t.submit("existing-request", {})
+        self.assertNotIn("private", str(caught.exception))
+        self.assertEqual(self.t.request.call_args.kwargs["json"]["requestId"], "existing-request")
+
     def test_ingestion_error_keeps_actionable_reason_but_removes_credentials(self):
         from swotflow.earthengine.cloud.transport import CloudServiceError
         self.t.request=mock.Mock(return_value=self.response(403, {'error': {

@@ -193,6 +193,88 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(len(sent), 4)
             self.assertEqual(prepared, [first["id"], next_batch["id"]])
 
+    def test_older_grouped_attention_handoff_resumes_only_unconfirmed_mosaics(self):
+        self.config["mosaic"]["grouping_mode"] = HEMISPHERE
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
+        first, second = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}"),
+                                    state="attention") for i in [20, 21]]
+        extra = fixtures.name().replace("_555_", "_557_")
+        first["expected"][extra] = self.checksum
+        first["groups"] = 2
+        files = {}
+        for batch in (first, second):
+            folder = self.root / "00_logs" / "lite_runs" / batch["id"] / "grouped"
+            batch.update(grouping_mode=HEMISPHERE, run_dir=str(folder), run_mode="automatic")
+            state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(self.root, self.config,
+                [batch["tile"]], batch["start"], batch["end"], run_id=batch["id"], run_dir=folder))
+            for stage in ("download", "duplicates", "extract", "raw_cleanup", "mosaic", "extracted_cleanup", "upload"):
+                runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(
+                    batch["id"], batch["tile"], stage, "failed" if stage == "upload" else "success"))
+            files[batch["id"]] = {folder / (n + ".tif"): ("abc", {n: v}) for n, v in batch["expected"].items()}
+        self.save_plan([first, second])
+        known = next(iter(first["expected"]))
+        def row(name):
+            return dict(asset_id=name, collection=self.config["destination_parent"], state="VERIFIED",
+                        receipt={"sources": {name: self.checksum}})
+        rows = [row(known), dict(row(extra), state="LOCAL_RETRY", release_from="STAGED", generation="1",
+                             staged_at="then", deleted_at="later", request_id="saved", released_generation="1")]
+        sent = []
+        def publish(project, batch, ready, progress):
+            for _, sources in ready.values():
+                name = next(iter(sources))
+                sent.append(name)
+                rows[:] = [r for r in rows if r["asset_id"] != name] + [row(name)]
+            return runner.engine.AutomationStageResult(batch["id"], batch["tile"], "upload", "success")
+        with ExitStack() as stack:
+            prepare = stack.enter_context(mock.patch.object(runner, "execute_batch", side_effect=AssertionError("replayed")))
+            for module, attribute, replacement in [
+                (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                (runner, "cloud_rows", lambda _:list(rows)), (overlap, "reconcile", mock.Mock()),
+                (lookahead, "files_for_batch", lambda p,b,d:files[b["id"]]), (lookahead, "publish", publish)]:
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            for _ in range(2):
+                result = runner.run(self.project, threading.Event())
+                self.assertEqual([b["state"] for b in result["batches"]], ["ee_verified"] * 2)
+            prepare.assert_not_called()
+            self.assertEqual(sent, [extra, next(iter(second["expected"]))])
+
+    def test_native_stage_crash_holds_only_the_unresolved_window_and_keeps_later_work_moving(self):
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
+        batches = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21, 22]]
+        self.save_plan(batches)
+        errors = {batches[0]["id"]: ("extract", 0xC0000005), batches[1]["id"]: ("mosaic", -11)}
+        rows = []
+        def prepare(project, batch, folder, *args, **kwargs):
+            stage, code = errors.get(batch["id"], ("mosaic", 0))
+            state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(self.root, self.config,
+                [batch["tile"]], batch["start"], batch["end"], run_id=batch["id"], run_dir=folder))
+            state.preflight_ok = True
+            state.errors = ["decode"] if code else []
+            runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(
+                batch["id"], batch["tile"], stage, "failed" if code else "success", return_code=code))
+            return state
+        def publish(project, batch, files, progress):
+            rows.append(dict(asset_id=batch["id"], collection=self.config["destination_parent"],
+                             state="VERIFIED", receipt={"sources":batch["expected"]}))
+            return runner.engine.AutomationStageResult(batch["id"], batch["tile"], "upload", "success")
+        with ExitStack() as stack:
+            for module, attribute, replacement in [
+                (runner, "validate", mock.Mock()), (runner, "sync_and_cleanup", mock.Mock()),
+                (runner, "storage_problem", lambda *_:""), (runner, "execute_batch", prepare),
+                (runner, "cloud_rows", lambda _:list(rows)), (overlap, "reconcile", mock.Mock()),
+                (lookahead, "files_for_batch", lambda p,b,d:{d/"m.tif":("abc",b["expected"])}),
+                (lookahead, "publish", publish)]:
+                stack.enter_context(mock.patch.object(module, attribute, replacement))
+            result = runner.run(self.project, threading.Event())
+            self.assertEqual([b["state"] for b in result["batches"]], ["attention","attention","ee_verified"])
+            self.assertEqual([r["asset_id"] for r in rows], [batches[2]["id"]])
+            self.assertIn("extract", result["batches"][0]["detail"])
+            self.assertIn("mosaic", result["batches"][1]["detail"])
+            errors.clear()
+            result = runner.run(self.project, threading.Event())
+            self.assertEqual(result["pipeline"]["state"], "complete")
+            self.assertCountEqual([r["asset_id"] for r in rows], [b["id"] for b in batches])
+
     def exercise_download_recovery(self, look_ahead, interrupted_stream=False, stage="download", unattended=False):
         from swotflow_lite import statistics
         self.config["lite"].update(mode="automatic" if look_ahead else "prepare", prepare_one_ahead=look_ahead,

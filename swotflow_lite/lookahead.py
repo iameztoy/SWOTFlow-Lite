@@ -51,6 +51,8 @@ def publish(project, batch, files, progress, *, preceding=None):
                 worker.prepared_files = files
             code = worker.run()
         message = f"Cloud worker finished for {len(worker.prepared_files)} local mosaics (return code {code})."
+        if code == 2:
+            message += " Unverified files remain in the Cloud queue. Independent batches can continue."
     except Exception as exc:
         code = 1
         message = f"Cloud handoff requires review: {exc}"

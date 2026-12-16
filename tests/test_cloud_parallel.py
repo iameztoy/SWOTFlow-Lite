@@ -165,6 +165,122 @@ class CloudParallelTests(unittest.TestCase):
         self.assertFalse(self.transport.objects)
         self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "2")
 
+    def test_sdk_lookup_interruption_after_full_transfer_does_not_block_next_batch(self):
+        from ee.ee_exception import EEException
+        from swotflow_lite.statistics_details import cloud_table
+        from swotflow_lite.overlap import deferred_sources, submitted_sources
+        from swotflow_lite.grouping import PlannedGroups
+        first, following = self.two_batch_plan()
+        original = self.transport.asset
+        self.transport.ee.data.getAsset.side_effect = EEException("opaque error access_token=PRIVATE")
+
+        def lookup(asset):
+            if asset == first.asset_id and self.transport.objects:
+                return GoogleTransport.asset(self.transport, asset)
+            return original(asset)
+
+        with mock.patch.object(self.transport, "asset", side_effect=lookup):
+            self.assertEqual(self.run_worker(), 2)
+            parked = self.worker.journal.get(first.asset_id)
+            self.assertEqual((parked["state"], parked["pre_submit_interruptions"]), ("TRANSFER_RETRY", 3))
+            self.assertNotIn("PRIVATE", json.dumps(parked))
+            self.assertTrue(parked["retry_staged_read"])
+            self.assertEqual(self.worker.staged_bytes(), parked["size"])
+            self.assertFalse(self.transport.requests)
+            groups = PlannedGroups(json.loads((self.config.mosaic_manifest_csv.parent / "lite_plan.json").read_text()))
+            self.assertEqual(deferred_sources([parked], groups), parked["receipt"]["sources"])
+            self.assertFalse(submitted_sources([parked], groups))
+            self.worker.lite_batch_id = "following"
+            self.items = [following]
+            proof = self.worker.store.artifact(following.local_file)
+            self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+            self.assertEqual(self.run_worker(), 0)
+            self.assertEqual(self.worker.journal.get(following.asset_id)["state"], "VERIFIED")
+            self.assertEqual(self.worker.journal.get(first.asset_id)["pre_submit_interruptions"], 4)
+            self.assertEqual(len(self.transport.requests), 1)
+
+        # A later catch-up reuses the already staged TIFF without a second transfer.
+        self.items = [first]
+        self.worker.prepared_files = None
+        self.assertEqual(self.run_worker(), 0)
+        done = self.worker.journal.get(first.asset_id)
+        self.assertEqual((done["state"], done["receipt"]), ("VERIFIED", parked["receipt"]))
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertEqual(self.transport.requests.count(parked["request_id"]), 1)
+        self.assertEqual(self.worker.staged_bytes(), 0)
+        self.assertFalse(self.transport.objects)
+        stats = cloud_table([done])[0]
+        self.assertEqual((stats["pre_submit_interruptions"], stats["last_failure_stage"]), (4, "EE asset lookup"))
+        self.assertEqual(stats["interbatch_rounds"], 1)
+        self.assertFalse(stats["error"])
+        self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "2")
+
+    def test_sdk_lookup_uses_response_status_and_never_treats_an_exception_as_absence(self):
+        from ee.ee_exception import EEException
+        from swotflow.earthengine.cloud.transport import AssetLookupInterrupted
+        for status in (404, 408, 429, 502, 503, 401, 403, 400):
+            with self.subTest(status=status):
+                inner = RuntimeError()
+                inner.resp = mock.Mock(status=status)
+                wrapped = EEException("request for asset 404")
+                wrapped.__cause__ = inner
+                self.transport.ee.data.getAsset.side_effect = wrapped
+                if status == 404:
+                    self.assertIsNone(GoogleTransport.asset(self.transport, "asset"))
+                elif status in (401, 403, 400):
+                    with self.assertRaises(EEException):
+                        GoogleTransport.asset(self.transport, "asset")
+                else:
+                    with self.assertRaises(AssetLookupInterrupted) as caught:
+                        GoogleTransport.asset(self.transport, "asset")
+                    self.assertEqual(caught.exception.status, status)
+        self.transport.ee.data.getAsset.side_effect = EEException("Permission denied")
+        with self.assertRaises(EEException):
+            GoogleTransport.asset(self.transport, "asset")
+        throttle = EEException("userRateLimitExceeded")
+        throttle.resp = mock.Mock(status=403)
+        self.transport.ee.data.getAsset.side_effect = throttle
+        with self.assertRaises(AssetLookupInterrupted):
+            GoogleTransport.asset(self.transport, "asset")
+        self.transport.ee.data.getAsset.side_effect = None
+        for empty in (None, {}, []):
+            self.transport.ee.data.getAsset.return_value = empty
+            with self.assertRaises(AssetLookupInterrupted):
+                GoogleTransport.asset(self.transport, "asset")
+
+    def test_single_rejected_storage_object_uses_later_handoff_without_tight_retry_loop(self):
+        from swotflow.earthengine.cloud.transport import CloudHTTPError
+        first, following = self.two_batch_plan()
+        with mock.patch.object(self.transport, "upload_isolated", side_effect=CloudHTTPError("Upload mosaic", 400)) as send:
+            self.assertEqual(self.run_worker(), 2)
+            self.assertEqual(send.call_count, 1)
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual((row["state"], row["last_failure_type"]), ("TRANSFER_RETRY", "HTTP 400"))
+        self.assertTrue(first.local_file.exists())
+        self.assertFalse(self.transport.requests)
+        self.worker.lite_batch_id = "following"
+        self.items = [following]
+        self.assertEqual(self.run_worker(), 0)
+        self.assertEqual(self.transport.requests.count(row["request_id"]), 1)
+        self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "VERIFIED")
+        self.assertEqual(self.worker.journal.get(following.asset_id)["state"], "VERIFIED")
+        self.assertFalse(self.transport.objects)
+
+    def test_empty_submission_receipt_reuses_saved_id_and_records_only_one_operation(self):
+        first, _ = self.two_batch_plan()
+        submit = self.transport.submit
+        def partial(request_id, manifest):
+            op = submit(request_id, manifest)
+            return None if len(self.transport.requests) == 1 else op
+        with mock.patch.object(self.transport, "submit", side_effect=partial):
+            self.assertEqual(self.run_worker(), 0)
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual((row["state"], row["last_failure_stage"]), ("VERIFIED", "EE submission"))
+        self.assertEqual(self.transport.requests, [row["request_id"]] * 2)
+        self.assertEqual(len(self.transport.operations), 1)
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertFalse(self.transport.objects)
+
     def test_old_released_unsubmitted_stage_restages_once_without_confusing_uncertain_rows(self):
         from swotflow.earthengine.cloud.journal import utc
         from swotflow.earthengine.cloud.recovery import release_staging

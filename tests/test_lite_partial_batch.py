@@ -313,7 +313,7 @@ class PartialBatchTests(unittest.TestCase):
         self.bytes = {n:self.orig.read_bytes() for n in self.names}
         self.run_overlapping_fixture()
 
-    def exercise(self, failure):
+    def exercise(self, failure, *, corrupt_download=False):
         held, companion, healthy = self.names
         if failure == "source_read_pending":
             self.bytes[held] = b"unreadable but exactly matches the provider checksum"
@@ -330,11 +330,13 @@ class PartialBatchTests(unittest.TestCase):
             for record in granules:
                 requested.append(record.name)
                 if record.name == held and offline:
+                    if corrupt_download:
+                        (Path(local_path)/record.name).write_bytes(b"x" * len(self.bytes[record.name]))
                     continue
                 p = Path(local_path)/record.name
                 p.write_bytes(self.bytes[record.name])
                 files.append(str(p))
-            if offline and held in [g.name for g in granules]:
+            if offline and not corrupt_download and held in [g.name for g in granules]:
                 raise ConnectionError("HTTP 502")
             return files
         service.download = copy
@@ -394,6 +396,9 @@ class PartialBatchTests(unittest.TestCase):
 
     def test_missing_nasa_file_holds_only_its_pass_and_catchup_fetches_only_that_file(self):
         self.exercise("download_pending")
+
+    def test_right_size_wrong_checksum_cannot_enter_any_mosaic_before_recovery(self):
+        self.exercise("download_pending", corrupt_download=True)
 
     def test_checksum_valid_but_unreadable_input_holds_only_its_pass(self):
         self.exercise("source_read_pending")

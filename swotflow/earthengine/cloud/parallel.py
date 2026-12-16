@@ -9,7 +9,9 @@ import time
 
 from swotflow.earthengine.cloud.journal import utc
 from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission, staged_without_submission
-from swotflow.earthengine.cloud.transport import CloudHTTPError, CloudServiceError, transient_transfer_error
+from swotflow.earthengine.cloud.transport import (
+    AssetLookupInterrupted, CloudHTTPError, CloudServiceError, transient_transfer_error,
+)
 
 
 def run_parallel(worker, items, deadline):
@@ -51,6 +53,12 @@ def run_parallel(worker, items, deadline):
     def failure(row, phase, exc):
         nonlocal halted
         key = (row["asset_id"], phase)
+        stage = ("EE asset lookup" if isinstance(exc, AssetLookupInterrupted) else
+                 "Cloud transfer" if phase == "transfer" else
+                 "EE submission" if row["state"] == "SUBMITTING" else "Staging verification")
+        status = getattr(exc, "status", None)
+        row.update(last_failure_stage=stage, last_failure_at=utc(),
+                   last_failure_type=f"HTTP {status}" if isinstance(status, int) else type(exc).__name__)
         if isinstance(exc, ValueError):
             row.update(state="BLOCKED", error=str(exc))
         else:
@@ -58,7 +66,11 @@ def run_parallel(worker, items, deadline):
             delay = worker.config.upload.retry_wait_seconds
             transient = worker.continue_transfers and transient_transfer_error(exc)
             before_import = phase == "submit" and row["state"] == "STAGED" and staged_without_submission(row)
-            if transient and (phase == "transfer" or before_import):
+            rejected_file = (worker.continue_transfers and phase == "transfer"
+                             and row["state"] == "TRANSFERRING" and isinstance(exc, CloudHTTPError)
+                             and exc.action in {"Upload mosaic", "Transfer mosaic", "Resume transfer"}
+                             and exc.status in {400, 410, 413, 422})
+            if rejected_file or (transient and (phase == "transfer" or before_import)):
                 # Count the interrupted attempts across restarts without logging bearer URLs.
                 counter = "pre_submit_interruptions" if before_import else "transfer_interruptions"
                 row[counter] = row.get(counter, 0) + 1
@@ -66,7 +78,7 @@ def run_parallel(worker, items, deadline):
                 # Earlier parked files get one fresh transfer attempt per eligible
                 # later batch. New files retain their normal immediate retries.
                 later = row.get("last_retry_batch")
-                round_limit = 1 if later and later == worker.lite_batch_id else max(3, retries)
+                round_limit = 1 if rejected_file or (later and later == worker.lite_batch_id) else max(3, retries)
                 if attempts[key] >= round_limit:
                     row.update(state="TRANSFER_RETRY", deferred_at=utc())
                     if before_import:
@@ -85,8 +97,8 @@ def run_parallel(worker, items, deadline):
                 row.pop("submit_deferred", None)
                 retry_limits.pop(key, None)
             retry_after[key] = time.monotonic() + delay
-            row["error"] = (str(exc) if isinstance(exc, (CloudHTTPError, CloudServiceError)) else
-                            f"Cloud attempt interrupted ({type(exc).__name__}); retained for resumable retry.")
+            row["error"] = (str(exc) if isinstance(exc, (AssetLookupInterrupted, CloudHTTPError, CloudServiceError)) else
+                            f"{stage} interrupted ({type(exc).__name__}). Retained for resumable retry.")
         worker.save(row)
         worker.logger.warning("%s: %s", row["asset_id"], row["error"])
         halted = halted or worker.config.upload.fail_fast

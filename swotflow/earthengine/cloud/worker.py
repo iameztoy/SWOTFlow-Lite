@@ -11,7 +11,9 @@ from swotflow.earthengine.cloud.recovery import (
 )
 from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest, submitted_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
-from swotflow.earthengine.cloud.transport import GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError
+from swotflow.earthengine.cloud.transport import (
+    GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError, TransferInterrupted,
+)
 from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest, utc_now
 from swotflow.consolidation.core import snapshot_asset
 from swotflow.verification.grid import expected_grid, check_grid
@@ -364,7 +366,9 @@ class CloudUploader(EarthEngineUIUploader):
                 if not asset and row.get("operation") and row["state"] in {"SUBMITTING", "INGESTING"}:
                     operation = self.transport.operation(row["operation"])
                     if operation.get("done") and operation.get("error"):
-                        row.update(state="FAILED", error="EE ingestion failed: " + str(operation["error"].get("message", "unknown error")))
+                        row.update(state="FAILED", error="EE ingestion failed: " + str(operation["error"].get("message", "unknown error")),
+                                   last_failure_stage="EE ingestion", last_failure_at=utc(),
+                                   last_failure_type=f"EE code {operation['error'].get('code', 'unknown')}")
                         if self.continue_transfers:
                             row["ee_file_failure"] = ee_file_failure(operation["error"])
                         self.save(row)
@@ -496,8 +500,8 @@ class CloudUploader(EarthEngineUIUploader):
             self.save(row)
             self.store.record_ingestion({**row["receipt"], "phase": "attempted", "request_id": row["request_id"]})
             name = self.transport.submit(row["request_id"], manifest)
-            if not name:
-                raise RuntimeError("No EE operation identifier returned; saved request ID retained for reconciliation.")
+            if not isinstance(name, str) or not name.strip():
+                raise TransferInterrupted("Missing EE operation identifier. Keep the saved request ID for reconciliation.")
             row.pop("submit_deferred", None)
             row.update(state="INGESTING", operation=name, error=""); self.save(row)
             self.store.record_ingestion({**row["receipt"], "phase": "submitted", "task_id": name})

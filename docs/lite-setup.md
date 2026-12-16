@@ -8,11 +8,19 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.22.0 can use their saved plans in v0.23.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.0 can use their saved plans in v0.23.1. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
 The update check uses public GitHub access. It verifies the complete source archive against the official release commit and tests the new application before switching. Updated versions are stored under your user profile. The existing Python environment is reused when its packages match. If requirements change, the installer may download packages into a separate environment. Your project folder, Statistics and checkpoints stay in place. If the new application fails at startup, the launcher reopens the previous version.
+
+### What happens if a file fails
+
+Automatic uploads retry temporary transfers and Earth Engine asset lookups. After repeated failures, an eligible mosaic waits for a later batch and a final recovery pass. A rejected file can go straight to the queue. A staged copy counts against the Cloud cap until it is safely released. An uncertain submission keeps its original request ID. Only a confirmed asset with matching evidence counts as verified.
+
+In **Process**, enable **Unattended recovery** for extended NASA outages and **Retry held extraction and mosaic groups once after other batches** for one additional local attempt. A failed input holds the whole affected pass. When a raster worker crashes without identifying a file, unfinished work in that window waits for Resume. Other independent windows can continue.
+
+Use **Statistics → Project integrity → Recovery queue** to identify pending files. **Statistics → Uploads → Cloud transfers, ingestions and cleanup** shows the last failure stage, time, type and retry counts even after recovery. Denied access, storage limits and conflicting evidence may require action. Keep the project files and resume in the same project.
 
 ### Recover staging after an interrupted automatic run
 

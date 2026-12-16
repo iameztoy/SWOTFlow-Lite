@@ -20,6 +20,7 @@ TEMPORARY_GOOGLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 class CloudHTTPError(RuntimeError):
     def __init__(self, action, status):
+        self.action = action
         self.status = status
         super().__init__(f"{action}: HTTP {status}. Check Cloud permissions, billing and connectivity; retained files are safe.")
 
@@ -37,6 +38,29 @@ class TransferInterrupted(RuntimeError):
 
 class GoogleReconnectStopped(TransferInterrupted):
     """The operator stopped an automatic connection wait."""
+
+
+class AssetLookupInterrupted(TransferInterrupted):
+    """A read failed. This never establishes that an asset is missing."""
+
+    def __init__(self, status, reason="unconfirmed read"):
+        self.status = status
+        reason = f"HTTP {status}" if status else reason
+        super().__init__(f"EE asset lookup interrupted ({reason}). Staging retained for retry.")
+
+
+def _lookup_status(error):
+    # EEException wraps HttpError. Use the closest explicit response, never
+    # a status-looking number in a message, asset name or nested URL.
+    for _ in range(5):
+        if error is None:
+            break
+        for value in (getattr(getattr(error, "resp", None), "status", None),
+                      getattr(getattr(error, "response", None), "status_code", None)):
+            if isinstance(value, int) and 400 <= value <= 599:
+                return value
+        error = error.__cause__ or error.__context__
+    return None
 
 
 class EarthEngineSession(requests.Session):
@@ -305,7 +329,9 @@ class GoogleTransport:
                 raise CloudServiceError("Storage authentication failed. Check the Google sign-in.") from None
             if isinstance(exc, requests.RequestException):
                 raise TransferInterrupted("Storage SDK transfer interrupted. Resume the saved queue.") from None
-            raise CloudServiceError("Storage SDK returned an unclassified error. Review the saved transfer.") from None
+            # Only the object transfer was attempted, with ifGenerationMatch=0.
+            # The next attempt checks for a completed object before sending bytes.
+            raise TransferInterrupted("Storage SDK did not return a usable upload receipt.") from None
         finally:
             hooks.remove(checkpoint)
         # The SDK replaces the blob properties with Google's final object receipt.
@@ -378,15 +404,30 @@ class GoogleTransport:
 
     def asset(self, asset_id):
         try:
-            return self.ee.data.getAsset(asset_id)
+            asset = self.ee.data.getAsset(asset_id)
         except Exception as exc:
-            # Only an explicit not-found response permits a submission decision.
-            # The pinned EE SDK wraps googleapiclient's HttpError as EEException.
-            response_error = exc.__cause__ or exc.__context__
-            if any(getattr(getattr(error, "resp", None), "status", None) == 404
-                   for error in (exc, response_error)):
+            if isinstance(exc, (TransferInterrupted, CloudServiceError)):
+                raise
+            status = _lookup_status(exc)
+            if status == 404:
                 return None
+            # Keep this local to getAsset. In particular, never infer success,
+            # absence or a failed ingestion from an opaque SDK exception.
+            if status in TEMPORARY_GOOGLE_STATUS or (status == 403 and re.search(
+                    r"\b(?:userRateLimitExceeded|rateLimitExceeded|rate limit exceeded)\b", str(exc), re.I)):
+                raise AssetLookupInterrupted(status) from None
+            if status is None:
+                from ee.ee_exception import EEException
+                if isinstance(exc, EEException) and not re.search(
+                    r"permission|forbidden|unauthori[sz]ed|credentials?|authenticat|invalid.grant|"
+                    r"access.denied|certificate|not registered|disabled|billing|\b(?:400|401|403|407)\b",
+                    str(exc), re.I,
+                ):
+                    raise AssetLookupInterrupted(None, "EEException without HTTP status") from None
             raise
+        if not isinstance(asset, dict) or not asset:
+            raise AssetLookupInterrupted(None, "empty asset metadata")
+        return asset
 
     def submit(self, request_id, manifest):
         # Some EE Python clients accept the ID but omit it from the image:import body.
@@ -401,7 +442,11 @@ class GoogleTransport:
                 message = "No service message returned."
             raise CloudServiceError(f"EE ingestion request: HTTP {response.status_code}. {safe_service_message(message)}",
                                     status=response.status_code)
-        return response.json().get("name")
+        try:
+            data = response.json()
+        except ValueError:
+            raise TransferInterrupted("EE returned an unreadable submission receipt. Keep the saved request ID.") from None
+        return data.get("name") if isinstance(data, dict) else None
 
     def operation(self, name):
         return self.ee.data.getOperation(name)

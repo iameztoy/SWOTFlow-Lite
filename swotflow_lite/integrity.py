@@ -65,7 +65,7 @@ def add_integrity(result, groups, cloud, lineage, enabled):
             action = "Review the existing manual batch and resume it"
         else:
             action = "Review the Cloud record before retrying"
-        queue.append(dict(stage="Cloud", asset_id=row["asset_id"], state=state,
+        queue.append(dict(stage=row.get("last_failure_stage") or "Cloud", asset_id=row["asset_id"], state=state,
                           filename=row.get("local_file", ""), detail=row.get("error", ""), action=action))
     for item in tables["download_gaps"]:
         action = "Resume the held group with its original selection"

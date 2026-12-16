@@ -380,13 +380,22 @@ class SourceReadError(RuntimeError):
     """GDAL could open the driver but could not read this source product."""
 
 
+def source_decode_error(exc: RuntimeError) -> bool:
+    # A NetCDF can open successfully and fail on the first compressed block.
+    # Do not classify output I/O, permissions or disk space as bad NASA data.
+    text = str(exc).lower()
+    return any(s in text for s in ("not recognized as", "unknown file format", "netcdf: hdf error",
+                                   "netcdf: unknown file format", "netcdf: file likely truncated",
+                                   "netcdf: filter error", "nc_get_vara", "netcdfdataset::ireadblock"))
+
+
 def open_netcdf_root(nc_path: Path, gdal: Any) -> Any:
     """Open the root NetCDF dataset with GDAL."""
     require_netcdf_driver(gdal)
     try:
         dataset = gdal.Open(str(nc_path))
     except RuntimeError as exc:
-        if any(reason in str(exc).lower() for reason in ("not recognized as", "unknown file format", "netcdf: hdf error")):
+        if source_decode_error(exc):
             raise SourceReadError(f"Could not read the format of {nc_path.name}: {exc}") from exc
         raise RuntimeError(f"Could not open NetCDF root dataset: {nc_path.name}\n{exc}") from exc
     if dataset is None:
@@ -759,6 +768,10 @@ def _process_one_file(
     vrt_dataset, vrt_path = build_two_band_vrt(source.path, gdal)
     try:
         export_geotiff_from_vrt(vrt_dataset, output_path, config, gdal)
+    except RuntimeError as exc:
+        if source_decode_error(exc):
+            raise SourceReadError(f"Could not decode {source.path.name}: {exc}") from exc
+        raise
     finally:
         vrt_dataset = None
         gdal.Unlink(vrt_path)
