@@ -40,10 +40,11 @@ def build_gdal_runtime_env(
     python_path: str | Path,
     base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Return environment variables needed for conda-forge GDAL on Windows."""
+    """Return environment variables for the selected conda-forge GDAL layout."""
     env = dict(os.environ if base_env is None else base_env)
     prefix = infer_conda_prefix(python_path)
-    library = prefix / "Library"
+    windows = Path(python_path).name.lower() == "python.exe"
+    library = prefix / "Library" if windows else prefix
 
     path_parts = [
         str(prefix),
@@ -51,7 +52,7 @@ def build_gdal_runtime_env(
         str(library / "usr" / "bin"),
         str(library / "bin"),
         str(prefix / "Scripts"),
-    ]
+    ] if windows else [str(prefix / "bin")]
     existing_path = env.get("PATH", "")
     env["PATH"] = os.pathsep.join(path_parts + ([existing_path] if existing_path else []))
     env["CONDA_PREFIX"] = str(prefix)
@@ -63,6 +64,8 @@ def build_gdal_runtime_env(
         env["GDAL_DATA"] = str(gdal_data)
     if proj_lib.exists():
         env["PROJ_LIB"] = str(proj_lib)
+        if not windows:
+            env["PROJ_DATA"] = str(proj_lib)
     if gdal_driver_path.exists():
         env["GDAL_DRIVER_PATH"] = str(gdal_driver_path)
     return env
@@ -72,7 +75,7 @@ def configure_current_process_gdal_env(python_path: str | Path | None = None) ->
     """Apply conda-forge GDAL runtime variables to the current process."""
     python = Path(python_path or sys.executable)
     prefix = infer_conda_prefix(python)
-    if not (prefix / "Library").exists():
+    if not (prefix / "Library").exists() and not (prefix / "share" / "gdal").is_dir():
         return
 
     marker = "GEEUP_GDAL_RUNTIME_CONFIGURED_PREFIX"

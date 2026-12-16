@@ -71,6 +71,9 @@ def create(root: Path, name: str) -> SWOTFlowProject:
     staging_default = base["cloud_upload"]["staging_limit_gib"]
     personal = json.loads(defaults_path().read_text(encoding="utf-8")) if defaults_path().exists() else {}
     base.update({k: deepcopy(v) for k, v in personal.items() if k in {"cloud_upload", "destination_parent", "gdal"}})
+    if os.name != "nt" and "gdal" not in personal:
+        from swotflow.core.gdal import DEFAULT_GDAL_PYTHON
+        base.setdefault("gdal", {})["python"] = str(install / DEFAULT_GDAL_PYTHON)
     base.setdefault("upload", {}).update(backend="gcs", completion_mode="wait_for_ee", max_active_ingestions=2,
         pyramiding_policy={"default": "SAMPLE", "per_band": {}})
     base.setdefault("execution", {}).update(dry_run=False, require_confirmation=False)
