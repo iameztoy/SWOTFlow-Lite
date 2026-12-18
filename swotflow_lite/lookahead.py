@@ -125,19 +125,39 @@ def retry_deferred_transfers(project, plan, stop, progress):
     return True
 
 
-def _storage_work(project, plan, attempted):
+def _storage_work(project, plan, attempted, *, rows=None, worker=None):
     """Give existing reservations first use of staging, then saved local checkpoints."""
-    rows = runner.cloud_rows(project)
+    if rows is None:
+        rows = runner.cloud_rows(project)
     pending = _deferred_batches(project, plan, rows, for_space=True)
     batches = [b for b in plan["batches"] if not b.get("local_finish_pending") and not b.get("cleanup_pending")]
+    cap = float(project.config.get("cloud_upload", {}).get("staging_limit_gib", 3)) * 2**30
+    available = None
+    if worker is not None:
+        active = overlap.active_batches(plan, rows)
+        if len(active) >= int(project.config["lite"].get("max_pending_batches", 2)):
+            batches = [b for b in batches if b["id"] in active]
+
+    def fits(size):
+        nonlocal available
+        if available is None:
+            available = cap if worker is None else cap - worker.staged_bytes()
+        return size <= available
+
     # A transfer holding a reservation can release the very bytes a WAITING_CAP
     # file needs. Keep plan order within each priority.
     for reserved in (True, False):
         for batch in batches:
             receipts = [r for r in pending.get(batch["id"], ()) if Path(r["local_file"]) not in attempted
-                        and (r["state"] not in {"WAITING_CAP", "LOCAL_RETRY"}) == reserved]
+                        and (r["state"] not in {"WAITING_CAP", "LOCAL_RETRY"}) == reserved
+                        and (reserved or fits(r["size"]))]
             if receipts:
-                return batch, _reserved_files(receipts)
+                files = _reserved_files(receipts)
+                # With a live ingestion, fill one spare slot and recheck room.
+                if worker is not None:
+                    path = next(iter(files))
+                    return batch, {path: files[path]}
+                return batch, files
 
     # A stop can leave a completed preparation checkpoint before the first
     # Cloud reservation. Only the normal full group verifier can admit it.
@@ -145,7 +165,6 @@ def _storage_work(project, plan, attempted):
     if not ready:
         return None
     claimed = {name for row in rows for name in row["receipt"]["sources"]}
-    cap = float(project.config.get("cloud_upload", {}).get("staging_limit_gib", 3)) * 2**30
     for batch in ready:
         if claimed.issuperset(batch["expected"]):
             continue
@@ -163,11 +182,15 @@ def _storage_work(project, plan, attempted):
             if path in attempted or not claimed.isdisjoint(evidence[1]):
                 continue
             try:
-                if path.stat().st_size <= cap:
-                    files[path] = evidence
+                size = path.stat().st_size
             except OSError as exc:
                 hold_mosaic_sources(batch, list(evidence[1]), f"{path.name} unavailable ({type(exc).__name__}).")
                 write_json(project.root / "00_logs/lite_plan.json", plan)
+                continue
+            if fits(size):
+                files[path] = evidence
+                if worker is not None:
+                    break
         if files:
             return batch, files
     return None
@@ -189,8 +212,16 @@ def recover_storage(project, plan, upcoming, problem, stop, progress, attempted,
             b["state"] in {"locally_ready", "cloud_uploading"} for b in plan["batches"])):
         return problem
     progress("Local storage limit: checking saved Earth Engine tasks and verified cleanup before preparing more data.")
+
+    def use_slot(rows, worker):
+        nonlocal work
+        work = _storage_work(project, plan, attempted, rows=rows, worker=worker)
+        return work is not None
+
     while True:
-        if not overlap.wait_for_room(project, plan, stop, progress, drain=True, storage_batch=upcoming, **watch):
+        work = None
+        if not overlap.wait_for_room(project, plan, stop, progress, drain=True, storage_batch=upcoming,
+                                     on_storage_slot=use_slot, **watch):
             return None
         if stop.is_set() or finishing_batch(stop):
             return None
@@ -200,7 +231,7 @@ def recover_storage(project, plan, upcoming, problem, stop, progress, attempted,
             return ""
         # Re-read after each cleanup. A previous sweep or inventory sync can
         # invalidate the list of paths. Never publish from a directory listing.
-        work = _storage_work(project, plan, attempted)
+        work = work or _storage_work(project, plan, attempted)
         if not work:
             return problem
         if stop.is_set() or finishing_batch(stop):

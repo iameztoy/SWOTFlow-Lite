@@ -205,7 +205,7 @@ Open **Process → Show performance, storage and cleanup settings**. New project
 
 A batch keeps complete acquisition days together. An oversized day may require more space than the target. Leave room for extracted files as well as downloaded originals. The NASA network batch size controls a separate download queue.
 
-During **Fully automatic** processing with **Clean local mosaics after verified EE ingestion and matching provenance** enabled, Lite tries to make room before a storage pause. It checks active ingestions, gives existing reservations priority and can send eligible saved local groups. Lite checks disk space after verified cleanup and resumes preparation once the next batch fits. This uses the saved limits on bytes and free space. The folder can still contain TIFFs.
+During **Fully automatic** processing with **Clean local mosaics after verified EE ingestion and matching provenance** enabled, Lite tries to make room before a storage pause. It checks active ingestions, gives existing reservations priority and can send eligible saved local groups. If you allow batches to overlap, Lite can use a spare upload slot while a slower ingestion runs. Lite checks disk space after verified cleanup and resumes preparation once the next batch fits. This uses the saved limits on bytes and free space. The folder can still contain TIFFs.
 
 This extra recovery pass is bounded. An unreadable TIFF can stay in **Statistics → Project integrity → Recovery queue** while other files proceed. A persistent storage pause means the next batch still cannot fit safely. Keep unverified copies, check the storage and Cloud settings, and use **Start / Resume** after resolving the limit.
 

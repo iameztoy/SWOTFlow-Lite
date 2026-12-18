@@ -183,6 +183,60 @@ class StorageRecoveryTests(unittest.TestCase):
         self.assertEqual(first["state"], "ee_pending")
         self.assertEqual(plan["pipeline"]["pending_batches"], 1)
 
+    def test_slow_ingestion_leaves_a_slot_for_a_sibling_to_reclaim_space(self):
+        self.slow_ingestion()
+
+    def test_no_extra_slot_above_ingestion_limit(self):
+        self.slow_ingestion(limit="tasks")
+
+    def test_no_extra_slot_above_batch_limit(self):
+        self.slow_ingestion(limit="batches")
+
+    def test_no_extra_slot_when_staging_full(self):
+        self.slow_ingestion(limit="staging")
+
+    def slow_ingestion(self, limit=None):
+        plan, first, upcoming, path, rows = self.pressure_fixture()
+        second = fixtures.name().replace("_555_", "_556_")
+        rows[0]["receipt"] = {"sources": dict(first["expected"])}
+        first["expected"][second] = self.checksum
+        rows.append(dict(rows[0], state="INGESTING", asset_id="slow", operation="slow",
+                         local_file=str(path.with_name("slow.tif")), receipt={"sources": {second: self.checksum}}))
+        stop = threading.Event()
+        self.config["upload"]["max_active_ingestions"] = 1 if limit == "tasks" else 2
+        self.config["lite"]["max_pending_batches"] = 1 if limit == "batches" else 2
+        self.config["cloud_upload"] = {"staging_limit_gib": 1}
+
+        def publish(project, batch, files, progress):
+            self.assertEqual(list(files), [path])
+            rows[0].update(state="VERIFIED")
+            return runner.engine.AutomationStageResult(first["id"], first["tile"], "upload", "success")
+
+        def cleanup(*args, **kwargs):
+            if rows[0]["state"] != "VERIFIED":
+                return 0, 0, []
+            runner.storage_problem.return_value = ""
+            return 1, rows[0]["size"], []
+
+        with mock.patch.object(overlap, "reconcile", self.reconcile), \
+                mock.patch.object(runner, "make_cloud_worker") as worker, \
+                mock.patch.object(runner, "cleanup_verified_mosaics", side_effect=cleanup), \
+                mock.patch.object(stop, "wait", side_effect=lambda _: stop.set()) as wait, \
+                mock.patch.object(lookahead, "publish", side_effect=publish) as send:
+            worker.return_value.rows.return_value = rows
+            worker.return_value.staged_bytes.return_value = 2**30 if limit == "staging" else 10
+            result = lookahead.recover_storage(self.project, plan, upcoming, "cap", stop, lambda _:None, set(), {})
+            if limit:
+                wait.assert_called_once()
+                send.assert_not_called()
+                self.assertIsNone(result)
+            else:
+                wait.assert_not_called()
+                send.assert_called_once()
+                self.assertEqual(result, "")
+                self.assertEqual(first["state"], "ee_pending")
+            self.assertEqual(plan["pipeline"]["pending_batches"], 1)
+
     def test_partial_cleanup_error_does_not_hide_reclaimed_space(self):
         plan, _, upcoming, _, rows = self.pressure_fixture()
         rows[0].update(state="INGESTING", operation="slow")

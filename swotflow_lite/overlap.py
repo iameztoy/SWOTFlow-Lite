@@ -164,7 +164,7 @@ def refresh(project: object, plan: dict, *, on_verified=None, persist=True) -> t
 
 
 def wait_for_room(project: object, plan: dict, stop, progress, *, current: str = "", drain: bool = False,
-                  on_verified=None, storage_batch=None) -> bool:
+                  on_verified=None, storage_batch=None, on_storage_slot=None) -> bool:
     """Wait interruptibly at the bound or at run end; timeout never means completion."""
     execution = project.config.get("execution", {})
     deadline = time.monotonic() + max(1, float(execution.get("wait_timeout_minutes", 720))) * 60
@@ -178,6 +178,7 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
         reconcile(project, progress, context=context)
         # Each exit/wait branch saves both the evidence and scheduler status atomically.
         _, rows = refresh(project, plan, persist=False, **watch)
+        receipts = rows
         if storage_batch is not None:
             # The publisher can resume a saved transfer under its original
             # reservation. Leave the final completion check unchanged.
@@ -188,9 +189,17 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
         polling = active_batches(plan, operations) & pending
         room = not pending or (not drain and len(polling) < limit)
         if (storage_batch is not None and polling and len(polling) < limit
-                and (context.pop("space_reclaimed", False) or context.get("cleaned") != previously_cleaned)):
+                and (context.pop("space_reclaimed", False) or context.get("cleaned") != previously_cleaned
+                     or not announced)):
             from swotflow_lite import runner
             room = not runner.storage_problem(project, storage_batch)
+            # One slow operation need not occupy an otherwise free upload slot.
+            # Offer only the fresh, post-cleanup inventory to the sole publisher.
+            if (not room and on_storage_slot and enabled(project.config) and pending == polling
+                    and not stop.is_set() and "worker" in context):
+                active = sum(r["state"] in {"SUBMITTING", "INGESTING"} for r in receipts)
+                if active < int(project.config.get("upload", {}).get("max_active_ingestions") or 2):
+                    room = on_storage_slot(receipts, context["worker"])
         if room:
             plan["pipeline"].update(state="ready", detail="")
             write_json(project.root/"00_logs/lite_plan.json", plan)
