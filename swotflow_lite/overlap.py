@@ -66,6 +66,11 @@ def observed_batch_checkpoint(batch: dict, verified: bool, represented: dict, in
         return "ee_verified", "All preferred sources have matching confirmed EE provenance."
     if covered_by_task(batch, represented, inflight):
         return "ee_pending", "Saved EE tasks cover the outstanding sources. Verification is pending."
+    # An unsubmitted reservation does not repair the local file. Preserve the
+    # affected inputs and any NASA timer so Resume can re-enter local processing.
+    if batch.get("local_holds", {}).get("mosaic") and batch["state"] in {
+            "mosaic_pending", "download_pending", "source_read_pending"}:
+        return None
     if deferred and all(represented.get(n) == v or inflight.get(n) == v or deferred.get(n) == v
                         for n, v in batch["expected"].items()):
         return "upload_retry_pending", "Cloud receipts identify files waiting for transfer, capacity or ingestion recovery."

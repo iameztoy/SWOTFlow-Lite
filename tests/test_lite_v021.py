@@ -118,6 +118,24 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("nasa_retry", batches[0])
         self.assertEqual(self.waits, [60])
 
+    def test_local_proof_hold_keeps_an_independent_nasa_retry_live(self) -> None:
+        from swotflow_lite.partial_batch import hold_mosaic_sources
+        batch = dict(id="july", tile="UTM30N", start="2025-07-01", state="pending", expected={"a": {}, "b": {}})
+        plan = {"batches": [batch], "pipeline": {}}
+        fake = SimpleNamespace(root=Path("."), config={"lite": {"unattended_recovery": True, "mode": "prepare"}})
+        self.enterContext(mock.patch.object(unattended, "write_json"))
+        queue = unattended.RecoveryQueue(fake, plan, self.stop, self.events.append)
+        attempts = queue.attempts()
+        self.assertFalse(next(attempts)[2])
+        batch.update(state="download_pending", unverified_sources=["a"], local_holds={"download": ["a"]})
+        queue.schedule(batch, SimpleNamespace(nasa_issue="temporary", nasa_retry_after=0, unverified_sources=["a"]))
+        hold_mosaic_sources(batch, ["b"], "Local mosaic changed")
+        self.assertEqual(batch["local_holds"], {"download": ["a"], "mosaic": ["b"]})
+        self.assertEqual(batch["unverified_sources"], ["a", "b"])
+        self.assertTrue(next(attempts)[2])
+        self.assertEqual(self.waits, [60])
+        attempts.close()
+
     def test_catalogue_server_delay_cancel_and_explicit_opt_in(self):
         outage = CatalogueUnavailable("temporary", 721)
         search = mock.Mock(side_effect=[outage, "complete"])

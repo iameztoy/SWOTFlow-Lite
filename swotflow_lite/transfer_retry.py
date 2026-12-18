@@ -10,7 +10,7 @@ from swotflow_lite.overlap import active_batches
 
 def due(row: dict, batch_id: str, now: datetime) -> bool:
     """Retry once at the next handoff, then back off 5–60 minutes after further interruptions."""
-    if (row.get("last_retry_batch") == batch_id or row.get("operation")
+    if (row.get("local_proof_hold") or row.get("last_retry_batch") == batch_id or row.get("operation")
             or row.get("submitted_at") or not independent_upload(row)):
         return False
     if row["state"] == "LOCAL_RETRY":

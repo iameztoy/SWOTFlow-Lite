@@ -9,6 +9,19 @@ from swotflow.verification.pipeline import VerificationStore, digest, product_na
 from swotflow_lite.grouping import EXACT, batch_tiles, input_groups
 
 
+def hold_mosaic_sources(batch: dict, names: list[str], detail: str) -> None:
+    """Keep local holds alongside any live NASA timer and its original missing files."""
+    if not names or not set(names) <= batch["expected"].keys():
+        raise ValueError("Held mosaic is outside its original NASA batch.")
+    holds = batch.setdefault("local_holds", {})
+    holds["mosaic"] = sorted(set(holds.get("mosaic", [])) | set(names))
+    batch["unverified_sources"] = sorted(set(batch.get("unverified_sources", [])) | set(names))
+    if batch["state"] in {"download_pending", "source_read_pending", "mosaic_pending"}:
+        batch["detail"] = (batch.get("detail", "") + " " + detail).strip()
+    else:
+        batch.update(state="mosaic_pending", detail=detail)
+
+
 def available_groups(batch):
     held = set(batch.get("unverified_sources", ()))
     if not held or not held <= batch["expected"].keys():
@@ -43,9 +56,6 @@ def prepare_siblings(project, batch, state, folder, stop, progress):
             report = Path(config[section][key])
             config[section][key] = str(report.with_name("independent_" + report.name))
 
-    def evidence():
-        return verified_group_artifacts(mosaic, store, groups, config["destination_parent"])
-
     def process(stage, wanted):
         settings["lite_recovery_inputs"] = sorted(wanted)
         engine.write_tile_config(config, path)
@@ -65,19 +75,35 @@ def prepare_siblings(project, batch, state, folder, stop, progress):
                 if not membership.isdisjoint(names):
                     del groups[membership]
 
-    covered, _ = evidence()
+    issues = {}
+    covered, local = verified_group_artifacts(mosaic, store, groups, config["destination_parent"], issues=issues)
+    if failed.stage == "download" and (damaged := issues.keys() - covered):
+        # A TIFF accepted at download time can disappear before this handoff.
+        # Don't start extraction for a group whose originals were already cleaned.
+        raw = Path(config["processing"]["raw_downloads"])
+        for key in damaged:
+            if not all((raw / name).is_file() for name in key):
+                message = f"Holding {issues[key]} for Resume with its original NASA inputs."
+                hold_mosaic_sources(batch, sorted(groups.pop(key)), message)
+                progress(message)
+
     def outstanding():
         return {n for key, sources in groups.items() if key not in covered for n in sources}
 
-    if failed.stage == "download" and (wanted := outstanding()):
+    wanted = outstanding()
+    if failed.stage == "download" and wanted:
         process("extract", wanted)
     if stop.is_set():
         return {}
-    if failed.stage != "mosaic" and (wanted := outstanding()):
-        process("mosaic", wanted)
-    covered, local = evidence()
-    if covered != groups.keys():
-        raise ValueError("Some independent mosaic outputs lack exact NASA provenance. Retain the files for review.")
+    if failed.stage != "mosaic" and wanted:
+        if ready := outstanding():
+            process("mosaic", ready)
+        # Refresh after a worker ran. With no worker, the initial evidence is current.
+        covered, local = verified_group_artifacts(mosaic, store, groups, config["destination_parent"])
+    if missing := outstanding():
+        message = f"Holding {len(groups) - len(covered)} unresolved mosaic group(s) for Resume. Exact source evidence is missing."
+        hold_mosaic_sources(batch, sorted(missing), message)
+        progress(message)
     if project.config["lite"]["cleanup_intermediates"] and covered and not stop.is_set():
         safe = {name for membership in covered for name in membership}
         for tile in batch_tiles(batch):

@@ -28,6 +28,7 @@ from swotflow.earthengine.uploader import (
     parse_config,
 )
 from swotflow.project.database import read_project_rows
+from swotflow.verification.pipeline import file_hash
 
 
 class UploaderDialogRegressionTests(unittest.TestCase):
@@ -99,10 +100,10 @@ class UploaderDialogRegressionTests(unittest.TestCase):
             uploader.ee_inventory_synced = True
             uploader.ee_existing_asset_ids.add(aid)
             uploader._verified_inventory = {aid: {"id": aid}}
-            proof = {"stage": "mosaic", "sources": {}, "sha256": "new"}
+            proof = {"stage": "mosaic", "sources": {}, "sha256": file_hash(local),
+                     "path": str(local.resolve()), "size": local.stat().st_size}
             with mock.patch.object(uploader, "sync_earth_engine_inventory"),\
-                 mock.patch("swotflow.verification.pipeline.VerificationStore.artifact", return_value=proof),\
-                 mock.patch("swotflow.verification.pipeline.artifact_current", return_value=True):
+                 mock.patch("swotflow.verification.pipeline.VerificationStore.artifact", return_value=proof):
                 with self.assertRaisesRegex(ValueError, "Existing EE revision is unverified"):
                     uploader.build_upload_plan()
                 self.assertEqual(uploader.existing_revision_status(local, aid), "EXISTING_REVISION_UNVERIFIED")
@@ -152,16 +153,17 @@ class UploaderDialogRegressionTests(unittest.TestCase):
             root = Path(temp)
             uploader = self.uploader(self.uploader_config(root))
             uploader.config.verified_workflow = True
-            (root/"inputs"/"test.tif").write_bytes(b"test")
+            local = root / "inputs" / "test.tif"
+            local.write_bytes(b"test")
             first, second = granule_name(scene="001F"), granule_name(scene="002F")
-            proof = {"stage":"mosaic","sources":{first:{"hash":"a"},second:{"hash":"b"}}}
+            proof = {"stage":"mosaic","sources":{first:{"hash":"a"},second:{"hash":"b"}},
+                     "path": str(local.resolve()), "size": local.stat().st_size, "sha256": file_hash(local)}
             with mock.patch.object(uploader,"sync_earth_engine_inventory"),\
                  mock.patch("swotflow.verification.pipeline.VerificationStore.artifact",return_value=None):
                 with self.assertRaisesRegex(ValueError,"mosaic byte proof"):
                     uploader.build_upload_plan()
             with mock.patch.object(uploader,"sync_earth_engine_inventory"),\
                  mock.patch("swotflow.verification.pipeline.VerificationStore.artifact",return_value=proof),\
-                 mock.patch("swotflow.verification.pipeline.artifact_current",return_value=True),\
                  mock.patch("swotflow.verification.pipeline.active_proofs",return_value={first:{"checksum":{"hash":"a"},"asset_id":"old"}}):
                 with self.assertRaisesRegex(ValueError,"partially duplicated mosaic"):
                     uploader.build_upload_plan()

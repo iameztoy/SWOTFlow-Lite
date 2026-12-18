@@ -12,7 +12,7 @@ from swotflow_lite.overlap import active_batches
 class ReadyMosaics:
     """Notifications are hints. Only committed local evidence can admit a TIFF."""
 
-    def __init__(self, mosaic_config, batch: dict, plan: dict, stop: Event, max_batches: int):
+    def __init__(self, mosaic_config, batch: dict, plan: dict, stop: Event, max_batches: int, *, progress=None):
         self.config = mosaic_config
         self.output = mosaic_config.output_folder.resolve()
         self.store = VerificationStore(mosaic_config.manifest_csv.parent)
@@ -21,6 +21,7 @@ class ReadyMosaics:
         self.plan = plan
         self.max_batches = max_batches
         self.stop = stop
+        self.progress = progress
         self._changed = Condition()
         self._ready: dict[Path, tuple | None] = {}
         self._announced: set[Path] = set()
@@ -56,6 +57,14 @@ class ReadyMosaics:
             self._ready.clear()
             self._changed.notify()
 
+    def _defer_notification(self, path: Path) -> None:
+        """The producer must still account for every planned group at final handoff."""
+        from swotflow_lite.adaptive import current
+        if pressure := current.get():
+            pressure.staged({"local_file": str(path)})
+        if self.progress:
+            self.progress(f"Local evidence unavailable for {path.name}. Rechecking at the final group handoff.")
+
     def read(self) -> tuple[dict, bool]:
         """Read one wave atomically with its end-of-stream marker on the Cloud thread."""
         with self._changed:
@@ -67,11 +76,19 @@ class ReadyMosaics:
                 break
             if evidence is None:
                 proof = self.store.artifact(path)
-                if not proof or proof.get("stage") != "mosaic" or path.resolve().parent != self.output:
+                if path.resolve().parent != self.output:
+                    raise ValueError(f"Mosaic outside the configured output folder: {path.name}.")
+                if not proof:
+                    self._defer_notification(path)
+                    continue
+                if proof.get("stage") != "mosaic":
                     raise ValueError(f"No committed local mosaic proof for {path.name}.")
                 # Read only this group's indexed extraction receipts. The full-batch
                 # check still runs before extracted cleanup and at the final handoff.
                 artifacts = {p: self.store.artifact(Path(p)) or {} for p in proof["inputs"]}
+                if not all(artifacts.values()):
+                    self._defer_notification(path)
+                    continue
                 originals = {}
                 for extracted in artifacts.values():
                     source = extracted.get("sources", {})
@@ -84,6 +101,9 @@ class ReadyMosaics:
                 _, local = verified_group_artifacts(self.config, self.store, self.expected, "",
                                                     artifacts=artifacts)
                 evidence = local.get(path)
+                if evidence is None and self.expected.get(frozenset(originals)) == originals:
+                    self._defer_notification(path)
+                    continue
             if evidence is None or self.expected.get(frozenset(evidence[1])) != evidence[1]:
                 raise ValueError(f"Incomplete or changed NASA input group for {path.name}.")
             owner = self._owners.setdefault(frozenset(evidence[1]), path)

@@ -147,7 +147,9 @@ def snapshot(project: object) -> dict:
             for kind, names in holds:
                 download_gaps.extend({"filename": name, "tile": batch["tile"], "start": batch["start"],
                                       "end": batch["end"], "batch": batch["id"], "state": kind,
-                                      "retry_at_utc":retry.get("at", ""), "needs_review":state == "attention"}
+                                      "detail": detail if kind == "mosaic_pending" else "",
+                                      "retry_at_utc":retry.get("at", "") if kind == "download_pending" else "",
+                                      "needs_review":state == "attention"}
                                      for name in sorted(set(names))
                                      if name in batch["expected"] and represented.get(name) != batch["expected"][name])
         rows.append({"order": position, "processing_window":batch.get("processing_window", "adaptive"),

@@ -45,6 +45,7 @@ from swotflow.processing.download import (
     DownloadConfig,
     DownloadGranule,
     DownloadPreview,
+    DownloadResult,
     build_download_query,
     build_download_preview,
     existing_download_path,
@@ -1120,21 +1121,22 @@ def summarize_subprocess_result(stage: str, return_code: int, tail: str, log_pat
     return f"{stage} failed with return code {return_code}. Log: {log_path}"
 
 
-def summarize_download_result(result: Any) -> tuple[str, str, int]:
+def summarize_download_result(result: DownloadResult) -> tuple[str, str, int]:
     """Return status/message/return-code for an in-process download result."""
     matched = len(result.preview.granules)
     selected = len(result.preview.selected_granules)
-    excluded = len(result.preview.excluded_granules)
+    excluded = result.preview.excluded_granules
+    outside = sum(g.duplicate_filter_status == "excluded_acquisition_window" for g in excluded)
     downloaded = len(result.downloaded_files)
     skipped_local = len(result.skipped_existing)
-    skipped_manifest = len(result.skipped_manifest)
     failures = len(result.failures)
     missing = len(result.missing_granules)
     report = f" Report: {result.report_csv}" if result.report_csv else ""
     counts = (
-        f"matched {matched}, selected {selected}, excluded older/version {excluded}, "
+        f"matched {matched}, selected {selected}, excluded {len(excluded)} "
+        f"(older versions {len(excluded) - outside}, outside window {outside}), "
         f"downloaded {downloaded}, skipped local {skipped_local}, "
-        f"skipped manifest {skipped_manifest}, accounted for {result.complete_count}, "
+        f"{result.reuse_summary}, accounted for {result.selected_complete_count}/{selected} selected, "
         f"missing {missing}, failures {failures}."
     )
     if result.stopped:

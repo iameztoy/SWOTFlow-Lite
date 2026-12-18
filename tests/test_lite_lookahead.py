@@ -151,6 +151,15 @@ class SchedulerTests(unittest.TestCase):
         self.exercise(HEMISPHERE, early=True, transfer=True)
 
     def test_persistent_file_failure_allows_next_batch_then_resume_uploads_only_the_held_file(self):
+        self.exercise_persistent_file_failure(local=False)
+
+    def test_local_proof_hold_keeps_later_batch_moving_and_resume_rechecks_only_held_group(self):
+        self.exercise_persistent_file_failure(local=True)
+
+    def test_cloud_reservation_does_not_hide_a_local_rebuild_on_resume(self):
+        self.exercise_persistent_file_failure(local=True, reserved=True)
+
+    def exercise_persistent_file_failure(self, *, local: bool, reserved: bool = False) -> None:
         from pathlib import Path
         self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
         first, next_batch = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21]]
@@ -169,6 +178,12 @@ class SchedulerTests(unittest.TestCase):
             sent.append(key)
             path, (_, sources) = next(iter(files.items()))
             parked = key == first["id"] and unavailable
+            if parked and reserved:
+                rows[key] = dict(asset_id=key, local_file=str(path), sha256="abc", receipt={"sources":sources},
+                                 state="TRANSFER_RETRY", local_proof_hold=True)
+            if parked and local:
+                return runner.engine.AutomationStageResult(key, batch["tile"], "upload", "warning",
+                    failed_mosaic_sources=sorted(sources), return_code=2, message="file.tif SHA-256 differs")
             rows[key] = dict(asset_id=key, local_file=str(path), sha256="abc", receipt={"sources":sources},
                              state="TRANSFER_RETRY" if parked else "VERIFIED")
             return runner.engine.AutomationStageResult(key, batch["tile"], "upload", "warning" if parked else "success",
@@ -182,16 +197,25 @@ class SchedulerTests(unittest.TestCase):
                 (lookahead, "publish", publish)]:
                 stack.enter_context(mock.patch.object(module, attribute, replacement))
             partial = runner.run(self.project, threading.Event())
-            self.assertEqual([b["state"] for b in partial["batches"]], ["upload_retry_pending", "ee_verified"])
-            self.assertEqual(sent, [first["id"], next_batch["id"], first["id"]])
+            self.assertEqual([b["state"] for b in partial["batches"]],
+                             ["mosaic_pending" if local else "upload_retry_pending", "ee_verified"])
+            extra_attempt = reserved or not local
+            self.assertEqual(sent, [first["id"], next_batch["id"]] + ([first["id"]] if extra_attempt else []))
+            if local:
+                from swotflow_lite import statistics
+                self.assertEqual(partial["batches"][0]["local_holds"]["mosaic"], sorted(first["expected"]))
+                with mock.patch.object(statistics, "collect_project_insights", return_value=SimpleNamespace(metrics={})):
+                    queue = statistics.snapshot(self.project)["tables"]["recovery"]
+                self.assertTrue(any("file.tif SHA-256 differs" in r.get("detail", "") for r in queue))
             self.assertEqual(partial["pipeline"]["pending_batches"], 0)
             self.assertEqual(partial["pipeline"]["state"], "attention")
             unavailable = False
             completed = runner.run(self.project, threading.Event())
             self.assertEqual(completed["pipeline"]["state"], "complete")
             self.assertEqual(sent[-1], first["id"])
-            self.assertEqual(len(sent), 4)
-            self.assertEqual(prepared, [first["id"], next_batch["id"]])
+            self.assertEqual(len(sent), 4 if extra_attempt else 3)
+            self.assertEqual(prepared, [first["id"], next_batch["id"]] + ([first["id"]] if local else []))
+            self.assertNotIn("local_holds", completed["batches"][0])
 
     def test_older_grouped_attention_handoff_resumes_only_unconfirmed_mosaics(self):
         self.config["mosaic"]["grouping_mode"] = HEMISPHERE

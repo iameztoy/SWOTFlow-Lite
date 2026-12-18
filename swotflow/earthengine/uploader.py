@@ -507,6 +507,12 @@ class UploadItem:
     best_processing_level: str = ""
     conflicting_asset_id: str = ""
     ingestion_revision: Dict[str, Any] = field(default_factory=dict)
+    verified_size: int | None = None
+
+    @property
+    def planned_size(self) -> int:
+        """Use the verified size for capacity planning until the next byte check."""
+        return self.verified_size if self.verified_size is not None else self.local_file.stat().st_size
 
 
 @dataclass(frozen=True)
@@ -1507,6 +1513,10 @@ class EarthEngineUIUploader:
         files = self.collect_input_files()
         return self.plan_upload_files(files, self.load_mosaic_source_tile_lookup() if files else {})
 
+    def hold_local_mosaic(self, path: Path, reason: str) -> bool:
+        """Only automatic Lite batches can account for a held file separately."""
+        return False
+
     def plan_upload_files(self, files: Sequence[Path], source_tile_lookup: Dict[str, List[str]],
                           *, existing_identity_index=None) -> List[UploadItem]:
         """Apply the same revision, filtering, naming and Resume rules to prepared paths."""
@@ -1556,13 +1566,19 @@ class EarthEngineUIUploader:
         for item in items:
             existing_status = self.report.get_status(item.asset_id)
             if self.config.verified_workflow and item.upload_selected:
-                from swotflow.verification.pipeline import VerificationStore, active_proofs, artifact_current
+                from swotflow.verification.pipeline import VerificationStore, active_proofs, check_mosaic_proof, MosaicProofError
                 if not self.config.mosaic_manifest_csv:
                     raise ValueError("Verified upload requires the project mosaic manifest path")
                 store = VerificationStore(self.config.mosaic_manifest_csv.parent)
                 proof = store.artifact(item.local_file)
-                if not proof or proof["stage"] != "mosaic" or not artifact_current(proof):
-                    raise ValueError("Upload blocked: missing/changed mosaic byte proof for " + item.local_file.name)
+                try:
+                    check_mosaic_proof(item.local_file, proof)
+                    item.verified_size = proof["size"]
+                except MosaicProofError as exc:
+                    if self.hold_local_mosaic(item.local_file, str(exc)):
+                        continue
+                    self.logger.error("%s", exc)
+                    raise
                 if self.ee_inventory_synced and item.asset_id in self.ee_existing_asset_ids:
                     from swotflow.verification.pipeline import load_inventory, revision_matches
                     if not hasattr(self, "_verified_inventory"):
@@ -1570,14 +1586,14 @@ class EarthEngineUIUploader:
                     asset = self._verified_inventory.get(item.asset_id, {})
                     if not asset or not revision_matches(store, proof, asset):
                         raise ValueError("Existing EE revision is unverified or differs from the local mosaic: " + item.asset_id +
-                                         ". Run a full pixel check or prepare an explicit replacement; presence alone cannot skip upload.")
+                                         ". Sync Earth Engine and review the saved revision before considering a replacement.")
                 if not hasattr(self, "_verified_active_inputs"):
                     self._verified_active_inputs = active_proofs(store, self.config.destination_parent, include_ingestion=True)
                 active = self._verified_active_inputs
                 if proof["sources"] and all(active.get(n, {}).get("checksum") == value for n, value in proof["sources"].items()):
                     self.resume_skipped_assets.append(item.asset_id)
                     report_rows.append(self.make_report_row(item=item, submit_time="", detected_task_name="",
-                        final_status="SKIPPED_VERIFIED_REPLACEMENT", error_message="Exact inputs already represented by current full-pixel evidence: " +
+                        final_status="SKIPPED_VERIFIED_REPLACEMENT", error_message="Exact inputs already represented by verified EE evidence: " +
                         ", ".join(sorted({active[n]["asset_id"] for n in proof["sources"]}))))
                     continue
                 if getattr(self, "_identity_source_snapshot", None) is not active:

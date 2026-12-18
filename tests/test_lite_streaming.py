@@ -39,7 +39,7 @@ class StreamingTests(unittest.TestCase):
                 source = {original: {"algorithm": "md5", "hash": "1" * 32, "size": 20}}
                 extracted = (self.root / Path(original).with_suffix(".tif")).resolve()
                 inputs[str(extracted)] = "a" * 64
-                self.store_proof(dict(stage="extract", path=str(extracted), sha256="a"*64, sources=source))
+                self.store_proof(dict(stage="extract", path=str(extracted), sha256="a"*64, sources=source, inputs={}))
                 sources.update(source)
             proof = dict(self.proof, path=str(path), sha256=file_hash(path), size=path.stat().st_size,
                          settings=settings_key("mosaic", self.mosaic), inputs=inputs, sources=sources,
@@ -218,7 +218,17 @@ class StreamingTests(unittest.TestCase):
         stream = ReadyMosaics(self.mosaic, self.batch, self.plan, self.stop, 1)
         self.worker.ready_stream = stream
         stream.finish(dict(self.files))
-        self.assertEqual(self.worker.run(), 0)
+        from swotflow_lite import adaptive
+        pressure = adaptive.Pressure({"cloud_upload": {}, "upload": {},
+                                      "download": {"threads": 4, "batch_size": 4}}, lambda _: None)
+        for path, _ in self.files:
+            pressure.notify(path.name)
+        token = adaptive.current.set(pressure)
+        try:
+            self.assertEqual(self.worker.run(), 0)
+        finally:
+            adaptive.current.reset(token)
+        self.assertFalse(pressure.backlog)
         self.assertEqual(len(self.transport.requests), 2)
 
     def test_resume_released_schema_failure_and_pending_legacy_task_with_shared_statistics(self):
@@ -298,6 +308,155 @@ class StreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed between"):
             self.stream.read()
 
+    def test_unverified_frozen_path_stays_blocked_with_a_specific_diagnostic(self) -> None:
+        """A missing file without confirmed EE evidence must never disappear from the plan."""
+        path, evidence = self.files[0]
+        self.worker.ready_stream = None
+        self.worker.prepared_files = {path: evidence}
+        original = path.read_bytes()
+        for content, reason in ((None, "unavailable"), (b"x", "size differs"),
+                                (b"x" * len(original), "SHA-256 differs"), (original, path.with_suffix(".tfw").name)):
+            with self.subTest(reason=reason):
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(content)
+                if content == original:
+                    path.with_suffix(".tfw").write_bytes(b"unexpected georeferencing")
+                with self.assertLogs(self.worker.logger, "ERROR") as log, self.assertRaises(ValueError) as error:
+                    self.worker.run()
+                self.assertIn(reason, str(error.exception))
+                self.assertIn(path.name, log.output[-1])
+                self.assertIn(reason, log.output[-1])
+                self.assertFalse(self.transport.events)
+                self.assertFalse(self.worker.rows())
+
+    def test_prepared_cloud_upload_checks_both_digests_in_one_receipt_read(self) -> None:
+        from swotflow.earthengine.cloud.transport import file_checksums
+        from swotflow.verification import pipeline
+        path, evidence = self.files[0]
+        self.worker.ready_stream = None
+        self.worker.prepared_files = {path: evidence}
+        self.config.upload.completion_mode = "wait_for_ee"
+        with mock.patch.object(pipeline, "file_hashes", wraps=pipeline.file_hashes) as reads:
+            self.assertEqual(self.worker.run(), 0)
+        calls = [c.args[1:] for c in reads.call_args_list if c.args[0] == path]
+        self.assertEqual(calls, [("sha256",), ("sha256", "md5"), ("sha256",)])
+        row, = self.worker.rows()
+        self.assertEqual((row["sha256"], row["md5"]), file_checksums(path))
+        self.assertEqual(row["state"], "VERIFIED")
+
+    def test_one_missing_file_after_planning_does_not_stop_its_sibling(self) -> None:
+        (path, (_, sources)), (_, (_, good)) = self.files
+        self.worker.ready_stream = None
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.enterContext(mock.patch.object(runner, "make_cloud_worker", return_value=self.worker))
+        project = SimpleNamespace(config={"artifacts": {"report_csv": self.config.artifacts.report_csv}})
+        build = self.worker.build_upload_plan
+
+        def lose_tiff():
+            items = build()
+            path.unlink()
+            return items
+
+        with mock.patch.object(self.worker, "build_upload_plan", side_effect=lose_tiff):
+            result = lookahead.publish(project, self.batch, dict(self.files), lambda _: None)
+        self.assertEqual(result.status, "warning", result.message)
+        self.assertEqual(set(result.failed_mosaic_sources), sources.keys())
+        self.assertIn(path.name, result.message)
+        self.assertEqual(self.worker.rows()[0]["receipt"]["sources"], good)
+        self.assertEqual(len(self.transport.requests), 1)
+
+    def test_changed_reserved_tiff_waits_without_holding_other_transfers(self) -> None:
+        (path, _), (other, _) = self.files
+        self.worker.lite_batch_id = self.batch["id"]
+        self.config.upload.completion_mode = "wait_for_ee"
+        data = path.read_bytes()
+        self.worker.cloud = replace(self.worker.cloud, staging_limit_gib=len(data)/2**30)
+        transfer = self.worker.prepare_transfer
+
+        def change_before_transfer(row):
+            if Path(row["local_file"]) == path:
+                path.write_bytes(b"x" * len(data))
+            transfer(row)
+
+        self.stream.finish(dict(self.files))
+        with mock.patch.object(self.worker, "prepare_transfer", side_effect=change_before_transfer):
+            self.assertEqual(self.worker.run(), 2)
+        rows = {Path(r["local_file"]): r for r in self.worker.rows()}
+        self.assertEqual(rows[path]["state"], "WAITING_CAP")
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), 0)
+        self.assertIn(path, self.worker.local_mosaic_errors)
+        self.assertTrue(rows[path]["local_proof_hold"])
+        self.assertEqual(rows[other]["state"], "VERIFIED")
+        self.assertEqual(len(self.transport.requests), 1)
+        path.write_bytes(data)
+        self.worker.ready_stream = None
+        self.worker.prepared_files = dict(self.files[:1])
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertEqual(self.transport.requests[-1], rows[path]["request_id"])
+        self.assertTrue(all(r["state"] == "VERIFIED" for r in self.worker.rows()))
+
+    def test_file_lost_at_transfer_open_keeps_its_reservation_and_request(self) -> None:
+        (path, _), (other, _) = self.files
+        self.worker.lite_batch_id = self.batch["id"]
+        self.config.upload.completion_mode = "wait_for_ee"
+        data = path.read_bytes()
+        upload = self.transport.upload_isolated
+
+        def lose_tiff(row, target, *args):
+            if target == path:
+                target.unlink()
+                target.read_bytes()
+            return upload(row, target, *args)
+
+        self.stream.finish(dict(self.files))
+        with mock.patch.object(self.transport, "upload_isolated", side_effect=lose_tiff):
+            self.assertEqual(self.worker.run(), 2)
+        rows = {Path(r["local_file"]): r for r in self.worker.rows()}
+        self.assertEqual(rows[path]["state"], "TRANSFER_RETRY")
+        self.assertEqual(rows[other]["state"], "VERIFIED")
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), len(data))
+        self.assertEqual(len(self.transport.requests), 1)
+        path.write_bytes(data)
+        self.worker.ready_stream = None
+        self.worker.prepared_files = dict(self.files[:1])
+        self.assertEqual(self.worker.run(), 0)
+        self.assertEqual(self.transport.requests[-1], rows[path]["request_id"])
+        self.assertEqual(self.worker.journal.live_bytes(self.worker.cloud.bucket), 0)
+
+    def test_changed_early_notification_defers_to_final_group_validation(self) -> None:
+        from swotflow_lite import grouped_runner
+        (path, (_, sources)), (other, _) = self.files
+        path.with_suffix(".tfw").write_bytes(b"unexpected shift")
+        self.stream.notify(path.name)
+        self.stream.notify(other.name)
+        wave, closed = self.stream.read()
+        self.assertFalse(closed)
+        self.assertEqual(set(wave), {other})
+        with mock.patch.object(grouped_runner, "mosaic_config", return_value=self.mosaic), \
+                self.assertRaises(grouped_runner.IncompleteMosaics) as held:
+            grouped_runner.verify_group_outputs({}, self.batch, self.root)
+        self.assertEqual(set(held.exception.names), sources.keys())
+        self.assertIn("sidecar", str(held.exception))
+        self.assertEqual(held.exception.local, wave)
+
+    def test_missing_extraction_receipt_defers_only_its_group(self) -> None:
+        from swotflow_lite import grouped_runner
+        (path, (_, sources)), (other, _) = self.files
+        missing = next(iter(self.worker.store.artifact(path)["inputs"]))
+        with self.worker.store.connection(True) as db:
+            db.execute("DELETE FROM artifacts WHERE path=?", (missing,))
+        self.stream.notify(path.name)
+        self.stream.notify(other.name)
+        self.assertEqual(set(self.stream.read()[0]), {other})
+        with mock.patch.object(grouped_runner, "mosaic_config", return_value=self.mosaic), \
+                self.assertRaises(grouped_runner.IncompleteMosaics) as held:
+            grouped_runner.verify_group_outputs({}, self.batch, self.root)
+        self.assertEqual(set(held.exception.names), sources.keys())
+        self.assertIn("extraction receipt", str(held.exception))
+
     def test_rechecks_unfinished_batch_limit_and_stop_before_first_transfer(self):
         previous = dict(self.batch, id="older", expected={"old": {}})
         self.plan["batches"].insert(0, previous)
@@ -314,6 +473,77 @@ class StreamingTests(unittest.TestCase):
 
     def test_controller_finishes_streamed_batch_and_second_resume_is_idle(self):
         self.exercise_controller(interrupt=False)
+
+    def test_partial_download_cleanup_does_not_send_a_removed_verified_tiff(self) -> None:
+        self.exercise_partial_download(changed=False)
+
+    def test_partial_download_and_changed_local_tiff_keep_both_holds(self) -> None:
+        self.exercise_partial_download(changed=True)
+
+    def exercise_partial_download(self, *, changed: bool) -> None:
+        """One pass has reached EE, one is local, and a third is waiting for NASA."""
+        logs = self.worker.store.logs
+        project = SimpleNamespace(root=self.root, config={
+            "destination_parent": self.config.destination_parent,
+            "processing": {"mosaics": str(self.path.parent), "raw_downloads": str(self.root / "raw")},
+            "download": {"verified_downloads": True, "manifest_csv": str(logs / "download_manifest.csv")},
+            "extract": {"manifest_csv": str(logs / "extract_manifest.csv")},
+            "mosaic": {"grouping_mode": grouping.HEMISPHERE, "manifest_csv": str(self.mosaic.manifest_csv)},
+            "lite": {"mode": "automatic", "cleanup_mosaics": True, "cleanup_intermediates": False},
+            "artifacts": {"report_csv": str(self.config.artifacts.report_csv),
+                          "ee_asset_inventory_csv": str(self.config.artifacts.ee_asset_inventory_csv)}})
+        self.store_proof(dict(self.proof, inputs={}))
+        first, second = self.files
+        missing = name("UTM35L", orbit="557")
+        self.batch.pop("local_finish_pending")
+        self.batch.update(state="pending", groups=3, source_bytes=100)
+        self.batch["expected"][missing] = {"algorithm": "md5", "hash": "3" * 32, "size": 20}
+        self.mosaic.expected_sources = self.batch["expected"]
+        write_json(logs / "lite_plan.json", self.plan)
+        self.transport.complete_after = 1
+        self.transport.ee.data.listAssets.side_effect = lambda _: {"assets": list(self.transport.assets.values())}
+        self.transport.ee.data.listOperations.return_value = []
+        del self.worker.sync_earth_engine_inventory  # Use the real inventory and revision checks.
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.stream.finish(dict([first]))
+        self.assertEqual(self.worker.run(), 0)
+        self.worker.ready_stream = None
+        if changed:
+            second[0].write_bytes(b"corrupted")
+
+        def partial(project, batch, folder, *args, **kwargs):
+            state = runner.engine.ensure_run_state(runner.engine.AutomationConfig(project.root, project.config,
+                [batch["tile"]], batch["start"], batch["end"], run_id=batch["id"], run_dir=folder))
+            state.preflight_ok = True
+            config_path = runner.engine.write_tile_config(project.config, folder / "group_config.yaml")
+            runner.engine.append_stage_result(state, runner.engine.AutomationStageResult(
+                batch["id"], batch["tile"], "download", "failed", message="HTTP 502",
+                config_path=str(config_path), retry_source_download=True, nasa_issue="temporary",
+                unverified_sources=[missing]))
+            return state
+
+        # Leave the confirmed copy for the actual between-batch cleanup sweep.
+        self.enterContext(mock.patch.object(runner, "sync_and_cleanup"))
+        self.enterContext(mock.patch.object(runner, "storage_problem", return_value=""))
+        self.enterContext(mock.patch.object(runner, "execute_batch", side_effect=partial))
+        self.enterContext(mock.patch.object(runner, "make_cloud_worker", return_value=self.worker))
+        self.enterContext(mock.patch.object(runner, "cloud_rows", side_effect=lambda _: self.worker.rows()))
+        self.enterContext(mock.patch("swotflow_lite.partial_batch.parse_config", return_value=self.mosaic))
+        events = []
+        result = lookahead.run_pipeline(project, self.plan, self.stop, events.append, None)
+        self.assertEqual(result["batches"][0]["state"], "download_pending", events)
+        if changed:
+            self.assertEqual(result["batches"][0]["local_holds"],
+                             {"download": [missing], "mosaic": sorted(second[1][1])})
+            self.assertIn(second[0].name, result["batches"][0]["detail"])
+            self.assertEqual(runner.verified_sources(project), first[1][1])
+            self.assertEqual(len(self.transport.requests), 1)
+        else:
+            self.assertEqual(result["batches"][0]["unverified_sources"], [missing])
+            self.assertEqual(runner.verified_sources(project), first[1][1] | second[1][1])
+            self.assertEqual(len(self.transport.requests), 2)
+        self.assertFalse(first[0].exists())
+        self.assertTrue(any("Overlap cleanup: 1 verified files" in event for event in events), events)
 
     def exercise_controller(self, *, interrupt):
         project = SimpleNamespace(root=self.root, config={

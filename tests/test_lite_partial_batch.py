@@ -389,6 +389,8 @@ class PartialBatchTests(unittest.TestCase):
             before = path.stat().st_mtime_ns
             retry = runner.execute_batch(self.project, self.batch, self.folder, False, stop, lambda _:None)
             self.assertFalse(retry.errors, retry.errors)
+            download_row = next(r for r in reversed(retry.stage_results) if r.stage == "download")
+            self.assertIn("verified EE sources 0, sources in verified local mosaics 1", download_row.message)
             self.assertEqual(requested, [held])
             self.assertEqual(path.stat().st_mtime_ns, before)
             proofs = [r for r in VerificationStore(self.project.root/"00_logs").artifacts().values() if r["stage"]=="mosaic"]

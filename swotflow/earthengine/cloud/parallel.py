@@ -8,6 +8,7 @@ from queue import SimpleQueue, Empty
 import time
 
 from swotflow.earthengine.cloud.journal import utc
+from swotflow.verification.pipeline import MosaicProofError
 from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission, staged_without_submission
 from swotflow.earthengine.cloud.transport import (
     AssetLookupInterrupted, CloudHTTPError, CloudServiceError, transient_transfer_error,
@@ -43,7 +44,7 @@ def run_parallel(worker, items, deadline):
         return attempts.get(key, 0) < retry_limits.get(key, retries) and time.monotonic() >= retry_after.get(key, 0)
 
     def fits(item, free_bytes):
-        if item.local_file.stat().st_size <= free_bytes:
+        if item.planned_size <= free_bytes:
             return True
         if item.asset_id in worker._journal_asset_ids:
             row = worker.journal.get(item.asset_id)
@@ -59,7 +60,22 @@ def run_parallel(worker, items, deadline):
         status = getattr(exc, "status", None)
         row.update(last_failure_stage=stage, last_failure_at=utc(),
                    last_failure_type=f"HTTP {status}" if isinstance(status, int) else type(exc).__name__)
-        if isinstance(exc, ValueError):
+        # A TIFF may disappear even between the last check and opening it.
+        # Never treat a missing credential or session file as a bad mosaic.
+        lost_tiff = (isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError))
+                     and exc.filename and Path(exc.filename) == Path(row["local_file"]))
+        if ((isinstance(exc, MosaicProofError) or lost_tiff) and worker.continue_transfers and phase == "transfer"
+                and row["state"] in {"PREPARED", "TRANSFERRING"} and not any(
+                    row.get(k) for k in ("manual_import", "operation", "submitted_at", "generation", "deleted_at"))):
+            # PREPARED has never started a transfer. Re-admit it under the cap
+            # later. A transfer that may have started keeps its full reservation.
+            state = "WAITING_CAP" if row["state"] == "PREPARED" else "TRANSFER_RETRY"
+            path = Path(row["local_file"])
+            reason = f"Local mosaic unavailable: {path.name} ({type(exc).__name__})" if lost_tiff else str(exc)
+            worker.hold_local_mosaic(path, reason)
+            row.update(state=state, local_proof_hold=True, deferred_at=utc(),
+                       last_failure_stage="Local mosaic verification", error=reason)
+        elif isinstance(exc, ValueError):
             row.update(state="BLOCKED", error=str(exc))
         else:
             attempts[key] = attempts.get(key, 0) + 1
@@ -209,12 +225,17 @@ def run_parallel(worker, items, deadline):
                             break
                     item = remaining[index]
                     old = worker.journal.get(item.asset_id)
-                    if (old is None or old["state"] in {"LOCAL_RETRY", "WAITING_CAP"}) and worker.staged_bytes() + item.local_file.stat().st_size > worker.cloud.staging_limit_gib * 2**30:
+                    if (old is None or old["state"] in {"LOCAL_RETRY", "WAITING_CAP"}) and worker.staged_bytes() + item.planned_size > worker.cloud.staging_limit_gib * 2**30:
                         if not futures and not active:
                             worker.logger.warning(worker.staging_cap_message(item))
                         break
                     remaining.pop(index)
-                    row = worker.prepare(item)
+                    try:
+                        row = worker.prepare(item)
+                    except MosaicProofError as exc:
+                        if worker.hold_local_mosaic(item.local_file, str(exc)):
+                            continue
+                        raise
                     if row["state"] not in {"PREPARED", "TRANSFERRING"}:
                         continue
                     new_slots -= 1
@@ -263,7 +284,11 @@ def run_parallel(worker, items, deadline):
                         # These TIFFs have no spare reservation. Keep them on disk and admit
                         # smaller independent groups in later windows under the same cap.
                         for item in remaining:
-                            worker.prepare(item, wait_for_capacity=True)
+                            try:
+                                worker.prepare(item, wait_for_capacity=True)
+                            except MosaicProofError as exc:
+                                if not worker.hold_local_mosaic(item.local_file, str(exc)):
+                                    raise
                         remaining.clear()
                 worker.logger.warning("Cloud queue/cap requires review; pending or failed copies retained for Resume.")
                 break

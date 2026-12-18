@@ -48,6 +48,27 @@ class VerifiedDownloadTests(unittest.TestCase):
         self.assertEqual(fake.downloaded, [new.name])
         self.assertEqual(len(result.preview.excluded_granules), 1)
 
+    def test_partial_summary_counts_selected_sources_separately_from_exclusions(self) -> None:
+        from swotflow.processing.automation import summarize_download_result
+
+        chosen = [self.granule("02", f"G{i}", scene=f"{i:03d}F") for i in range(1, 472)]
+        older = [self.granule("01", f"old{i}", scene=f"{i:03d}F") for i in (1, 2)]
+        endpoint = FakePagedEarthaccess(chosen + older)
+        self.config.output_folder.mkdir()
+        for g in chosen[:19]:
+            (self.config.output_folder / g.name).write_bytes(b"downloaded")
+        reusable = {g.name for g in chosen[19:415]}
+        with mock.patch("swotflow.verification.pipeline.reusable_download_groups", return_value=reusable), \
+             mock.patch.object(endpoint, "download", side_effect=RuntimeError("NASA download returned HTTP 502.")):
+            result = d.run_download(replace(self.config, batch_size=50), endpoint)
+        status, message, code = summarize_download_result(result)
+        self.assertEqual((status, code), ("failed", 1))
+        self.assertIn("matched 473, selected 471, excluded 2 (older versions 2, outside window 0)", message)
+        self.assertIn("downloaded 0, skipped local 19, verified EE sources 396", message)
+        self.assertIn("accounted for 415/471 selected, missing 56, failures 56", message)
+        self.assertIn("HTTP 502", message)
+        self.assertEqual({g.file_name for g in result.missing_granules}, {g.name for g in chosen[415:]})
+
     def test_incomplete_and_limited_searches_cannot_start_download(self) -> None:
         fake = FakeEarthaccess([self.granule()])
         with self.assertRaisesRegex(ValueError, "accounting"):

@@ -234,13 +234,15 @@ def execute_batch(project, batch, folder, automatic, stop, progress, *, on_mosai
 
 
 def finish_independent_groups(project, batch, state, folder, stop, progress, automatic):
-    from swotflow_lite.partial_batch import prepare_siblings
+    from swotflow_lite.partial_batch import hold_mosaic_sources, prepare_siblings
     files = prepare_siblings(project, batch, state, folder, stop, progress)
     if automatic and files and not stop.is_set():
         from swotflow_lite.lookahead import publish
         result = publish(project, batch, files, progress)
         result.run_id = state.run_id
         engine.append_stage_result(state, result)
+        if result.failed_mosaic_sources:
+            hold_mosaic_sources(batch, result.failed_mosaic_sources, result.message)
         if result.status == "failed":
             batch.update(state="attention", detail=result.message)
 

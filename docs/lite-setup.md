@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.0 can use their saved plans in v0.23.1. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.1 can use their saved plans in v0.23.2. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -21,6 +21,14 @@ Automatic uploads retry temporary transfers and Earth Engine asset lookups. Afte
 In **Process**, enable **Unattended recovery** for extended NASA outages and **Retry held extraction and mosaic groups once after other batches** for one additional local attempt. A failed input holds the whole affected pass. When a raster worker crashes without identifying a file, unfinished work in that window waits for Resume. Other independent windows can continue.
 
 Use **Statistics → Project integrity → Recovery queue** to identify pending files. **Statistics → Uploads → Cloud transfers, ingestions and cleanup** shows the last failure stage, time, type and retry counts even after recovery. Denied access, storage limits and conflicting evidence may require action. Keep the project files and resume in the same project.
+
+### How Lite handles a mosaic proof failure
+
+A mosaic receipt binds a TIFF to its selected NASA sources, size, SHA-256 and any sidecars that affect alignment or masks. A verified Earth Engine asset can cover the group after its local copy is cleaned. When a download is incomplete, Lite checks which TIFFs remain after cleanup before planning the next upload.
+
+During automatic processing, a missing or changed local file holds its group for recovery. Other verified groups and later batches can proceed. Check **Statistics → Project integrity → Recovery queue** for held files and **Tiles and dates → Processing batches** for details. Keep the saved plan, project folder and destination. After updating, use **Start / Resume** to recheck the original files and recorded operations. A held group stays incomplete until its evidence is valid. Review persistent discrepancies before replacing anything.
+
+Lite reads raster values to build the mosaic. The automatic upload route checks file hashes, the Earth Engine revision, source digest, properties, times and both band grids. It does not download the Earth Engine pixels for comparison. The transfer receipt uses one pass for SHA-256 and MD5, followed by a fresh check immediately before transfer.
 
 ### Recover staging after an interrupted automatic run
 
@@ -112,6 +120,10 @@ In **Process**, select **Unattended recovery** (off by default), choose **Projec
 Independent complete groups can proceed. Affected mosaics wait for every expected source to pass verification. **Process** shows the next check in local time. **Statistics → Project integrity** lists held inputs and the batches table shows retry times in UTC. Verified files and recorded Cloud operations keep their usual Resume and cleanup checks.
 
 Leave SWOTFlow open and the computer awake and connected. **Stop after current stage** interrupts the wait. Closing the window during a run asks for confirmation. A reboot or sign-out still requires reopening the project and resuming it. Storage limits, rejected credentials, certificate failures and conflicts in source or asset records need attention.
+
+The download summary counts selected sources separately from excluded versions and out-of-window matches. Sources covered by verified EE assets and sources covered by verified local mosaics have separate counts. A local mosaic still needs EE confirmation. For individual files, check **Statistics → Files and lineage → NASA inputs awaiting recovery** and the batch's `download_preview.csv`.
+
+A scheduled retry time is the earliest next attempt. Look for **Retrying NASA** and subsequent stage results to confirm what ran. If the run ended, the saved time alone cannot restart it.
 
 ## Reading run progress
 

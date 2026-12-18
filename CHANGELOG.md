@@ -1,5 +1,12 @@
 # Release history
 
+## 0.23.2 - 18 December 2026
+
+- **Automatic recovery** now checks the remaining local mosaics after verified cleanup when part of a batch is waiting for NASA. A TIFF already confirmed in Earth Engine can be reused without sending a deleted local copy to the uploader.
+- **Local mosaic failures** hold the affected group for Resume. Verified siblings and later batches can continue. Statistics keeps the affected inputs and the reason for the hold alongside outstanding NASA retries. Ownership conflicts, inaccessible projects and storage limits still require attention.
+- **Verification** calculates the TIFF's SHA-256 and Cloud Storage MD5 together when creating a new transfer receipt. The final pre-transfer check remains in place. The automatic route checks Earth Engine revision, metadata and grid alignment without a pixel comparison.
+- **Download progress** separates selected inputs from exclusions and distinguishes sources covered by verified local mosaics from verified Earth Engine sources. Existing plans, checkpoints, staging limits and scientific settings stay in place.
+
 ## 0.23.1 - 16 December 2026
 
 - **Automatic recovery** keeps a failed Earth Engine lookup or isolated transfer rejection from holding up unrelated mosaics. Later attempts recheck staged copies and retain the same request ID for uncertain submissions.

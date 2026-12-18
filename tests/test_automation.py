@@ -24,7 +24,7 @@ from swotflow.processing.automation import (
     write_tile_config,
 )
 from swotflow.project.database import upsert_project_rows
-from swotflow.processing.download import DEFAULT_CMR_REQUEST_TIMEOUT_SECONDS
+from swotflow.processing.download import DEFAULT_CMR_REQUEST_TIMEOUT_SECONDS, DownloadResult
 from swotflow.project.updates import record_update_expected_rows
 from swotflow.core.power import active_hours_leave_overnight_unprotected, hour_inside_active_hours
 
@@ -778,7 +778,7 @@ class AutomationTests(unittest.TestCase):
                 end_date="2026-01-31",
             ))
             granule = fake_granule("UTM34M")
-            fake_result = SimpleNamespace(
+            fake_result = DownloadResult(
                 preview=SimpleNamespace(
                     granules=[granule],
                     selected_granules=[granule],
@@ -791,7 +791,6 @@ class AutomationTests(unittest.TestCase):
                 missing_granules=[],
                 stopped=False,
                 report_csv=run_dir / "UTM34M" / "download_preview.csv",
-                complete_count=1,
             )
             progress_rows = []
 

@@ -53,6 +53,17 @@ def bind_selection(config: dict, batch: dict, scan_id: str = '') -> str:
     return selection[0]
 
 
+class IncompleteMosaics(ValueError):
+    """Only groups with exact evidence can be passed on to the publisher."""
+
+    def __init__(self, missing: set[frozenset], local: dict, issues: dict) -> None:
+        self.names = sorted(name for group in missing for name in group)
+        self.local = local
+        reason = "; ".join(sorted(issues.get(group, "no matching receipt for the group containing " + min(group))
+                                  for group in missing))
+        super().__init__(f"Grouped mosaic coverage is incomplete or changed. Held {len(missing)} group(s) for Resume. {reason}")
+
+
 def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=None) -> dict:
     """Require exact membership of every group, with current local or bound EE bytes."""
     mo = mosaic_config(config, root)
@@ -60,10 +71,13 @@ def verify_group_outputs(config: dict, batch: dict, root: Path, *, hash_cache=No
     expected = {frozenset(sources): sources for sources in input_groups(batch['expected'], mo.grouping_mode).values()}
     if not expected:
         raise ValueError('A grouped processing batch must contain expected original inputs.')
+    issues = {}
     covered, local = verified_group_artifacts(mo, store, expected, config.get('destination_parent', ''),
-                                              hash_cache=hash_cache)
+                                              hash_cache=hash_cache, issues=issues)
+    if len({frozenset(sources) for _, sources in local.values()}) != len(local):
+        raise ValueError("Multiple local mosaics claim the same planned sources. Review the files before upload.")
     if covered != set(expected):
-        raise ValueError('Grouped mosaic coverage is incomplete or changed. Expected full date/pass source membership; retain files for Resume.')
+        raise IncompleteMosaics(set(expected) - covered, local, issues)
     return local
 
 
@@ -188,6 +202,12 @@ def run_group_batch(project: object, batch: dict, folder: Path, automatic: bool,
                 elif stage=='ee_sync':
                     engine.execute_deferred_upload_repair_if_needed(state,automation,Path(config['gdal']['python']),callback,stop)
             if not state.errors and not state.stopped:verify()
+        except IncompleteMosaics as exc:
+            # Reuse the normal named mosaic recovery route. No cleanup of held groups.
+            state.errors.append(str(exc))
+            engine.append_stage_result(state,engine.AutomationStageResult(state.run_id,batch['tile'],'mosaic','failed',
+                engine.now_text(),engine.now_text(),return_code=1,message=str(exc),config_path=str(path),
+                failed_mosaic_sources=exc.names))
         except (ValueError,OSError,sqlite3.Error,yaml.YAMLError) as exc:
             state.errors.append(str(exc))
             engine.append_stage_result(state,engine.AutomationStageResult(state.run_id,batch['tile'],'group_accounting','failed',

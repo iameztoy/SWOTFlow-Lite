@@ -1,4 +1,5 @@
 """Continuous optional Cloud uploader using the existing planning/report contract."""
+import base64
 from pathlib import Path
 import json
 import time
@@ -12,9 +13,11 @@ from swotflow.earthengine.cloud.recovery import (
 from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest, submitted_manifest, timestamp
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import (
-    GoogleTransport, file_checksums, CloudHTTPError, CloudServiceError, TransferInterrupted,
+    GoogleTransport, CloudHTTPError, CloudServiceError, TransferInterrupted,
 )
-from swotflow.verification.pipeline import VerificationStore, artifact_current, ingestion_properties, digest, utc_now
+from swotflow.verification.pipeline import (
+    MosaicProofError, VerificationStore, check_mosaic_proof, ingestion_properties, digest, utc_now,
+)
 from swotflow.consolidation.core import snapshot_asset
 from swotflow.verification.grid import expected_grid, check_grid
 from swotflow.core.metadata import (
@@ -58,10 +61,24 @@ class CloudUploader(EarthEngineUIUploader):
         self._stream_identities = None
         self.lite_batch_id = self.config.lite_batch_id
         self.exclusive_retry_asset = ""
+        self.local_mosaic_errors: dict[Path, str] = {}
 
     @property
     def continue_transfers(self):
         return self.config.lite_project and not self.config.upload.fail_fast
+
+    def hold_local_mosaic(self, path: Path, reason: str) -> bool:
+        """Park only local file failures. An unsent TIFF has no Cloud reservation."""
+        if not (self.continue_transfers and self.lite_batch_id) or self.config.execution.dry_run:
+            return False
+        if self.prepared_files is not None and path not in self.prepared_files:
+            return False
+        self.local_mosaic_errors[path] = reason
+        self.logger.warning("Retaining %s for Resume. %s", path.name, reason)
+        from swotflow_lite.adaptive import current
+        if pressure := current.get():
+            pressure.staged({"local_file": str(path)})
+        return True
 
     def collect_input_files(self):
         if self.prepared_files is None:
@@ -204,8 +221,12 @@ class CloudUploader(EarthEngineUIUploader):
     def prepare(self, item, *, wait_for_capacity=False, retry_batch=""):
         existing = self.journal.get(item.asset_id)
         proof = self.store.artifact(item.local_file)
-        if not proof or proof.get("stage") != "mosaic" or not artifact_current(proof):
-            raise ValueError("Missing or changed verified mosaic: " + item.local_file.name)
+        # Existing reservations need a fresh check here. For a new reservation
+        # prepare_ingestion validates the TIFF and computes both hashes in one pass.
+        if existing or not proof or proof.get("stage") != "mosaic" or Path(proof["path"]) != item.local_file.resolve():
+            check_mosaic_proof(item.local_file, proof)
+        if item.verified_size is not None and proof["size"] != item.verified_size:
+            raise MosaicProofError(f"Mosaic size changed since upload planning: {item.local_file.name}")
         self.check_membership(item.asset_id, proof["sources"], item.local_file, proof)
         frozen = self.prepared_files.get(item.local_file) if self.prepared_files is not None else None
         if retry_batch:
@@ -269,17 +290,17 @@ class CloudUploader(EarthEngineUIUploader):
                 existing.pop("ee_file_failure", None)
                 self.save(existing)
             return existing
-        sha, md5 = file_checksums(item.local_file)
-        if sha != proof["sha256"]:
-            raise ValueError("Mosaic changed while preparing Cloud upload.")
         grid = expected_grid(proof.get("grid")) if self.config.lite_project else None
-        receipt = self.store.prepare_ingestion(item.asset_id, proof)
+        hashes = {}
+        receipt = self.store.prepare_ingestion(item.asset_id, proof, upload_hashes=hashes)
+        sha = hashes["sha256"]
+        md5 = base64.b64encode(bytes.fromhex(hashes["md5"])).decode("ascii")
         if grid:
             # Private receipt only. Do not change published properties or the TIFF.
             receipt["native_grid"] = grid
         item.ingestion_revision = receipt
         row = {"asset_id": item.asset_id, "collection": self.config.destination_parent, "owner": self.owner,
-               "local_file": str(item.local_file), "sha256": sha, "md5": md5, "size": item.local_file.stat().st_size,
+               "local_file": str(item.local_file), "sha256": sha, "md5": md5, "size": proof["size"],
                "receipt": receipt, "bucket": self.cloud.bucket, "object": f"{self.cloud.prefix}/{self.owner}/{receipt['token']}/{item.asset_name}.tif",
                "secret_id": uuid.uuid4().hex, "request_id": uuid.uuid4().hex, "state": "PREPARED",
                "source_utm_tiles": item.source_utm_tiles, "output_grid": item.output_grid,
@@ -450,9 +471,14 @@ class CloudUploader(EarthEngineUIUploader):
                 row["report"]["local_file"] = row["local_file"]
                 self.save(row)
         proof = self.store.artifact(Path(row["local_file"]))
-        if not proof or proof["sha256"] != row["sha256"] or not artifact_current(proof):
+        try:
+            check_mosaic_proof(Path(row["local_file"]), proof)
+        except MosaicProofError as exc:
+            raise MosaicProofError(f"Retained local mosaic changed or missing. {exc}") from exc
+        if proof["sha256"] != row["sha256"]:
             raise ValueError("Retained local mosaic changed; transfer cannot resume.")
         self.check_membership(row["asset_id"], row["receipt"]["sources"], row["local_file"], proof)
+        row.pop("local_proof_hold", None)
         row["state"] = "TRANSFERRING"; self.save(row)
 
     def advance(self, row):
@@ -527,6 +553,9 @@ class CloudUploader(EarthEngineUIUploader):
                 if existing["sha256"] != sha or existing["receipt"]["sources"] != sources:
                     raise ValueError(f"Recorded ingestion evidence conflicts with {path.name}.")
                 if existing["state"] == "VERIFIED" or (existing["state"] == "INGESTING" and existing.get("operation")):
+                    from swotflow_lite.adaptive import current
+                    if pressure := current.get():
+                        pressure.staged({"local_file": str(path)})
                     continue
             prior[asset] = self.report.rows.get(asset, {}).copy()
             fields = [parse_swot_l2_hr_raster_metadata(name).fields for name in sources]
@@ -554,6 +583,7 @@ class CloudUploader(EarthEngineUIUploader):
                 raise ValueError("Unresolved browser upload exists. Reconcile it using Browser before switching backend: " + item.asset_name)
 
     def _run(self):
+        self.local_mosaic_errors.clear()
         self.connect()
         for row in self.rows():
             if row["state"] in PENDING | {"TRANSFER_RETRY", "WAITING_CAP"} and (row["bucket"] != self.cloud.bucket or
@@ -652,7 +682,7 @@ class CloudUploader(EarthEngineUIUploader):
 
     def staging_cap_message(self, item):
         """Explain a blocked new transfer without changing a user-selected limit."""
-        size=item.local_file.stat().st_size
+        size = item.planned_size
         cap=self.cloud.staging_limit_gib
         if size > cap * 2**30:
             return (f"Mosaic {item.local_file.name} is {size/2**30:.3f} GiB, larger than the "
@@ -687,7 +717,7 @@ class CloudUploader(EarthEngineUIUploader):
                               for r in rows if r["state"] in PENDING)
         if failed or remaining or (pending and not allowed_pending):
             return 1
-        if any(self.prepared_files is None or Path(r["local_file"]) in self.prepared_files for r in deferred):
+        if self.local_mosaic_errors or any(self.prepared_files is None or Path(r["local_file"]) in self.prepared_files for r in deferred):
             self.logger.warning("Interrupted uploads retained for recovery. Independent mosaics can continue.")
             return 2
         return 0

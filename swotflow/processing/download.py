@@ -197,11 +197,25 @@ class DownloadResult:
     report_csv: Optional[Path] = None
     nasa_issue: str = ""
     nasa_retry_after: float = 0
+    reused_ee: int = 0
+    reused_local_mosaics: int = 0
 
     @property
     def complete_count(self) -> int:
-        """Return how many matched granules are locally or historically accounted for."""
+        """Historical count of all matches accounted for, including exclusions."""
         return len(self.preview.granules) - len(self.missing_granules)
+
+    @property
+    def selected_complete_count(self) -> int:
+        """Count only selected sources with local or reusable evidence."""
+        return len(self.preview.selected_granules) - len(self.missing_granules)
+
+    @property
+    def reuse_summary(self) -> str:
+        """Distinguish verified source coverage from legacy manifest skips."""
+        if self.reused_ee or self.reused_local_mosaics:
+            return f"verified EE sources {self.reused_ee}, sources in verified local mosaics {self.reused_local_mosaics}"
+        return f"skipped manifest {len(self.skipped_manifest)}" if self.skipped_manifest else "reused 0"
 
     @property
     def all_complete(self) -> bool:
@@ -1564,6 +1578,7 @@ def _run_download(
     to_download: List[DownloadGranule] = []
     skipped: List[Path] = []
     skipped_manifest: List[DownloadGranule] = []
+    reused_ee = reused_local_mosaics = 0
     manifest = read_download_manifest(effective_manifest_csv(config))
     reusable = set()
     locally_represented = set()
@@ -1588,10 +1603,12 @@ def _run_download(
             statuses[granule.identity] = (excluded_granule_status(granule), "")
             continue
         if granule.file_name in reusable:
+            reused_ee += 1
             statuses[granule.identity] = ("SKIPPED_VERIFIED_EE", "")
             skipped_manifest.append(granule)
             continue
         if granule.file_name in locally_represented:
+            reused_local_mosaics += 1
             statuses[granule.identity] = ("SKIPPED_VERIFIED_LOCAL_MOSAIC", "")
             skipped_manifest.append(granule)
             continue
@@ -1635,12 +1652,12 @@ def _run_download(
             total,
             (
                 f"Step 4/4: starting transfer of {total} new file(s); "
-                f"{len(skipped)} local and {len(skipped_manifest)} manifest-known file(s) skipped"
+                f"{len(skipped)} local and {len(skipped_manifest)} file(s) covered by existing records"
             )
             if total
             else (
                 "No new files to download; all selected files are already local, "
-                "manifest-known, or excluded by the version filter"
+                "covered by existing records, or excluded by scope or version"
             ),
         )
 
@@ -1783,6 +1800,8 @@ def _run_download(
         downloaded_files=downloaded_files,
         skipped_existing=skipped,
         skipped_manifest=skipped_manifest,
+        reused_ee=reused_ee,
+        reused_local_mosaics=reused_local_mosaics,
         failures=failures,
         missing_granules=missing_granules,
         stopped=stopped,
@@ -1835,10 +1854,10 @@ def print_download_summary(result: DownloadResult) -> None:
         granule.duplicate_filter_status == "excluded_acquisition_window" for granule in result.preview.excluded_granules
     ) else "Excluded older versions")
     print(f"{exclusion_label}: {len(result.preview.excluded_granules)}")
-    print(f"Accounted for: {result.complete_count}")
+    print(f"Selected sources accounted for: {result.selected_complete_count}/{len(result.preview.selected_granules)}")
     print(f"Downloaded files: {len(result.downloaded_files)}")
     print(f"Skipped existing: {len(result.skipped_existing)}")
-    print(f"Skipped manifest-known: {len(result.skipped_manifest)}")
+    print(f"Source reuse: {result.reuse_summary}")
     print(f"Failed files: {len(result.failures)}")
     print(f"Missing files: {len(result.missing_granules)}")
     if result.stopped:

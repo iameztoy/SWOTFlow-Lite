@@ -64,17 +64,25 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+class FileChanged(ValueError):
+    """The file was replaced or modified while its bytes were being read."""
+
+
+class MosaicProofError(ValueError):
+    """A specific local TIFF cannot be used. No new upload is authorized."""
+
+
 def file_hashes(path: Path, *algorithms: str) -> dict[str, str]:
     """Compute each requested digest over the same byte stream."""
     before = path.stat()
-    hashes = {name: hashlib.new(name) for name in dict.fromkeys(algorithms)}
+    hashes = {name: hashlib.new(name, usedforsecurity=name != "md5") for name in dict.fromkeys(algorithms)}
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
             for h in hashes.values():
                 h.update(block)
     after = path.stat()
     if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-        raise ValueError(f"File changed during verification: {path.name}")
+        raise FileChanged(f"File changed during verification: {path.name}")
     return {name: h.hexdigest() for name, h in hashes.items()}
 
 
@@ -322,10 +330,9 @@ class VerificationStore:
             row = db.execute(f"SELECT payload FROM {table} WHERE asset=? ORDER BY seq DESC LIMIT 1", (asset_id,)).fetchone()
             return mapped_receipt(db, json.loads(row[0])) if row else {}
 
-    def prepare_ingestion(self, asset_id: str, proof: dict) -> dict:
+    def prepare_ingestion(self, asset_id: str, proof: dict, *, upload_hashes: dict | None = None) -> dict:
         """Freeze exact local bytes and source checksums before opening an upload."""
-        if proof.get("stage") != "mosaic" or not artifact_current(proof):
-            raise ValueError("Upload requires current mosaic bytes")
+        check_mosaic_proof(Path(proof["path"]), proof, upload_hashes=upload_hashes)
         receipt = {"asset_id": asset_id, "local_sha256": proof["sha256"], "sources": proof["sources"],
                    "auxiliary_hashes": proof.get("auxiliary_hashes", {}), "token": uuid.uuid4().hex,
                    "phase": "prepared", "utc": utc_now(), "task_id": ""}
@@ -383,12 +390,54 @@ def mapped_receipt(db: sqlite3.Connection, proof: Any) -> Any:
     return _apply_mappings(receipt_path_mappers(db), proof)
 
 
-def artifact_current(proof: dict, *, hash_cache: CleanupHashCache | None = None) -> bool:
-    """Check a local output against its saved content hash."""
+def artifact_mismatch(proof: dict, *, hash_cache: CleanupHashCache | None = None,
+                      upload_hashes: dict | None = None) -> str:
+    """Return the first difference from a saved artifact, or an empty string on success."""
     p = Path(proof["path"])
     hash_file = hash_cache.hash if hash_cache is not None else file_hash
-    return (p.is_file() and p.stat().st_size == proof["size"] and hash_file(p) == proof["sha256"]
-            and auxiliary_hashes(p, hash_cache=hash_cache) == proof.get("auxiliary_hashes", {}))
+    if not p.is_file():
+        return "local raster is unavailable"
+    size = p.stat().st_size
+    if size != proof["size"]:
+        return f"file size differs (expected {proof['size']} bytes, found {size})"
+    if upload_hashes is not None:
+        # Output only. Compute the GCS checksum during the fresh receipt check.
+        upload_hashes.update(file_hashes(p, "sha256", "md5"))
+        sha = upload_hashes["sha256"]
+    else:
+        sha = hash_file(p)
+    if sha != proof["sha256"]:
+        return "file SHA-256 differs from the saved receipt"
+    current = auxiliary_hashes(p, hash_cache=hash_cache)
+    saved = proof.get("auxiliary_hashes", {})
+    if not isinstance(saved, dict):
+        return "invalid sidecar hashes in the saved receipt"
+    if current != saved:
+        changed = sorted(Path(k).name for k in current.keys() | saved.keys() if current.get(k) != saved.get(k))
+        return "sidecar added, removed or changed (" + ", ".join(changed) + ")"
+    return ""
+
+
+def check_mosaic_proof(path: Path, proof: dict | None, *, upload_hashes: dict | None = None) -> None:
+    """Differentiate file-local failures from errors in the project or its ownership records."""
+    if not proof:
+        reason = "no receipt for this path in the verification database"
+    elif proof.get("stage") != "mosaic":
+        reason = "the saved receipt is for a different processing stage"
+    elif Path(proof["path"]) != path.resolve():
+        raise ValueError("Mosaic receipt belongs to a different path.")
+    else:
+        try:
+            reason = artifact_mismatch(proof, upload_hashes=upload_hashes)
+        except (FileNotFoundError, PermissionError, IsADirectoryError, FileChanged) as exc:
+            reason = f"file unavailable or changed during verification ({type(exc).__name__})"
+    if reason:
+        raise MosaicProofError(f"Upload blocked: mosaic byte proof failed for {path.name} ({reason}).")
+
+
+def artifact_current(proof: dict, *, hash_cache: CleanupHashCache | None = None) -> bool:
+    """Check a local output against its saved content hash and sidecars."""
+    return not artifact_mismatch(proof, hash_cache=hash_cache)
 
 
 def download_proof(logs: Path, filename: str) -> dict | None:
@@ -458,7 +507,7 @@ def catalogue_selection(logs: Path, config: dict, scan_id: str = "") -> tuple[st
                             for s in snapshot["selections"] if s["selected"]}
 
 
-def verified_group_artifacts(config, store, expected, destination, *, hash_cache=None, artifacts=None):
+def verified_group_artifacts(config, store, expected, destination, *, hash_cache=None, artifacts=None, issues=None):
     """Find complete groups still available locally or verified after local cleanup."""
     from swotflow.verification.retention import source_proof_matches
 
@@ -475,17 +524,25 @@ def verified_group_artifacts(config, store, expected, destination, *, hash_cache
                 or Path(proof["path"]).parent != output or proof.get("settings") != settings):
             continue
         if any(artifacts.get(path, {}).get("sha256") != sha for path, sha in proof["inputs"].items()):
+            if issues is not None:
+                issues[membership] = f"{Path(proof['path']).name} (missing or changed extraction receipt)"
             continue
         path = Path(proof["path"])
-        if artifact_current(proof, hash_cache=hash_cache):
+        try:
+            problem = artifact_mismatch(proof, hash_cache=hash_cache)
+        except (FileNotFoundError, PermissionError, IsADirectoryError, FileChanged) as exc:
+            problem = f"file unavailable or changed during verification ({type(exc).__name__})"
+        if not problem:
             local[path] = (proof["sha256"], sources)
-        elif not path.exists() and destination:
+        else:
+            if issues is not None:
+                issues[membership] = f"{path.name} ({problem})"
+            if not destination or path.exists():
+                continue
             if active is None:
                 active = active_proofs(store, destination, include_ingestion=True)
             if not source_proof_matches(proof, active):
                 continue
-        else:
-            continue
         covered.add(membership)
     return covered, local
 

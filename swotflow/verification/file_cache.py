@@ -55,7 +55,7 @@ class CleanupHashCache:
 
     def hash(self, path: Path, algorithm: str = "sha256") -> str:
         """Hash a changed file or reuse its exact unchanged revision's digest."""
-        from swotflow.verification.pipeline import file_hash
+        from swotflow.verification.pipeline import FileChanged, file_hash
         key = (str(path.resolve()), algorithm)
         before = content_signature(path)
         previous = self.entries.pop(key, None)
@@ -65,7 +65,7 @@ class CleanupHashCache:
         value = file_hash(path, algorithm)
         after = content_signature(path)
         if before != after:
-            raise ValueError(f"File changed during verification: {path.name}")
+            raise FileChanged(f"File changed during verification: {path.name}")
         if after is not None:
             self.entries[key] = (after, value)
             while len(self.entries) > self.max_entries:
