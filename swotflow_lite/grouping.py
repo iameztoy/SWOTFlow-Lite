@@ -112,6 +112,7 @@ class PlannedGroups:
     def __init__(self, plan):
         self.by_key = {}
         self.by_name = {}
+        self._acquisitions: dict[str, str] = {}
         self.mode = EXACT
         self.scope = plan.get("scope", {})
         self.tiles = set(self.scope.get("tiles", []))
@@ -122,6 +123,21 @@ class PlannedGroups:
                 complete.update(sources)
                 for name in sources:
                     self.by_name[name] = complete
+
+    def acquisition(self, name: str) -> str:
+        """Reuse only the filename parser's result for this catalogue's originals.
+
+        An exact filename includes the product version. Different versions must
+        still be parsed separately and checked for conflicting ownership. Never
+        cache receipt contents, asset status or a verification decision here.
+        """
+        if name in self._acquisitions:
+            return self._acquisitions[name]
+        from swotflow.core.metadata import product_identity_key
+        key = product_identity_key(name) or name
+        if name in self.by_name:
+            self._acquisitions[name] = key
+        return key
 
     def matches(self, sources):
         """Return None outside the current plan, including historical date updates."""

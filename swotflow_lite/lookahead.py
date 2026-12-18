@@ -70,40 +70,149 @@ def publish(project, batch, files, progress, *, preceding=None):
     return result
 
 
-def retry_deferred_transfers(project, plan, stop, progress):
-    """One bounded catch-up after independent work; reuse the exact TIFF and session."""
+def _deferred_batches(project, plan, rows, *, for_space=False):
+    """Group only recoverable journal records with exact saved membership."""
     groups = runner.project_groups(project, plan)
     from swotflow.earthengine.cloud.recovery import independent_upload
-    receipts = [row for row in runner.cloud_rows(project) if independent_upload(row) and row.get("ee_file_failure") != "image"
+    from swotflow_lite.transfer_retry import resumable_reservation
+    receipts = [row for row in rows if (independent_upload(row) or (for_space and resumable_reservation(row)))
+                and row.get("ee_file_failure") != "image"
                 and groups.matches(row["receipt"]["sources"]) is True]
     cap = float(project.config.get("cloud_upload", {}).get("staging_limit_gib", 3)) * 2**30
     receipts = [r for r in receipts if r["state"] != "WAITING_CAP" or r["size"] <= cap]
+    if for_space:
+        receipts = [r for r in receipts if not r.get("local_proof_hold") and 0 < r.get("size", 0) <= cap]
     if not receipts:
-        return True
+        return {}
     owners = {name: b["id"] for b in plan["batches"] for name in b["expected"]}
     pending = {}
     for row in receipts:
         source = row["receipt"]["sources"]
-        pending.setdefault(owners[next(iter(source))], {})[Path(row["local_file"])] = (row["sha256"], source)
+        pending.setdefault(owners[next(iter(source))], []).append(row)
+    return pending
+
+
+def _reserved_files(receipts):
+    files = {Path(r["local_file"]): (r["sha256"], r["receipt"]["sources"]) for r in receipts}
+    if len(files) != len(receipts):
+        raise ValueError("Multiple Cloud receipts claim the same local mosaic. Review ownership before retrying.")
+    return files
+
+
+def _retry_batch(project, plan, batch, files, progress):
+    progress(f"{batch['tile']}: retrying {len(files)} retained bucket transfer(s).")
+    result = publish(project, batch, files, progress)
+    if result.failed_mosaic_sources:
+        hold_mosaic_sources(batch, result.failed_mosaic_sources, result.message)
+        write_json(project.root / "00_logs/lite_plan.json", plan)
+    folder = batch.get("run_dir")
+    if folder and (path := Path(folder) / "automation_run.json").is_file():
+        checkpoint = runner.engine.load_automation_run_state(path)
+        result.run_id = checkpoint.run_id
+        runner.engine.append_stage_result(checkpoint, result)
+    return result.status != "failed"
+
+
+def retry_deferred_transfers(project, plan, stop, progress):
+    """One bounded catch-up after independent work; reuse the exact TIFF and session."""
+    pending = _deferred_batches(project, plan, runner.cloud_rows(project))
     for batch in plan["batches"]:
-        files = pending.get(batch["id"])
-        if not files:
+        receipts = pending.get(batch["id"])
+        if not receipts:
             continue
-        if stop.is_set():
-            return False
-        progress(f"{batch['tile']}: retrying {len(files)} retained bucket transfer(s).")
-        result = publish(project, batch, files, progress)
-        if result.failed_mosaic_sources:
-            hold_mosaic_sources(batch, result.failed_mosaic_sources, result.message)
-            write_json(project.root / "00_logs/lite_plan.json", plan)
-        folder = batch.get("run_dir")
-        if folder and (path := Path(folder) / "automation_run.json").is_file():
-            checkpoint = runner.engine.load_automation_run_state(path)
-            result.run_id = checkpoint.run_id
-            runner.engine.append_stage_result(checkpoint, result)
-        if result.status == "failed":
+        if stop.is_set() or finishing_batch(stop) or not _retry_batch(project, plan, batch, _reserved_files(receipts), progress):
             return False
     return True
+
+
+def _storage_work(project, plan, attempted):
+    """Give existing reservations first use of staging, then saved local checkpoints."""
+    rows = runner.cloud_rows(project)
+    pending = _deferred_batches(project, plan, rows, for_space=True)
+    batches = [b for b in plan["batches"] if not b.get("local_finish_pending") and not b.get("cleanup_pending")]
+    # A transfer holding a reservation can release the very bytes a WAITING_CAP
+    # file needs. Keep plan order within each priority.
+    for reserved in (True, False):
+        for batch in batches:
+            receipts = [r for r in pending.get(batch["id"], ()) if Path(r["local_file"]) not in attempted
+                        and (r["state"] not in {"WAITING_CAP", "LOCAL_RETRY"}) == reserved]
+            if receipts:
+                return batch, _reserved_files(receipts)
+
+    # A stop can leave a completed preparation checkpoint before the first
+    # Cloud reservation. Only the normal full group verifier can admit it.
+    ready = [b for b in batches if b["state"] in {"locally_ready", "cloud_uploading"} and b.get("run_dir")]
+    if not ready:
+        return None
+    claimed = {name for row in rows for name in row["receipt"]["sources"]}
+    cap = float(project.config.get("cloud_upload", {}).get("staging_limit_gib", 3)) * 2**30
+    for batch in ready:
+        if claimed.issuperset(batch["expected"]):
+            continue
+        folder = Path(batch["run_dir"])
+        if not runner.completed_local_checkpoint(folder):
+            continue
+        try:
+            local = files_for_batch(project, batch, folder)
+        except IncompleteMosaics as exc:
+            hold_mosaic_sources(batch, exc.names, str(exc))
+            write_json(project.root / "00_logs/lite_plan.json", plan)
+            local = exc.local
+        files = {}
+        for path, evidence in local.items():
+            if path in attempted or not claimed.isdisjoint(evidence[1]):
+                continue
+            try:
+                if path.stat().st_size <= cap:
+                    files[path] = evidence
+            except OSError as exc:
+                hold_mosaic_sources(batch, list(evidence[1]), f"{path.name} unavailable ({type(exc).__name__}).")
+                write_json(project.root / "00_logs/lite_plan.json", plan)
+        if files:
+            return batch, files
+    return None
+
+
+def recover_storage(project, plan, upcoming, problem, stop, progress, attempted, watch):
+    """Try to make room before a storage pause. Call only with both writers idle.
+
+    An empty string permits preparation. A remaining reason preserves the pause.
+    None means a stop, monitoring deadline or Cloud failure owns the outcome.
+    """
+    limits = project.config["lite"]
+    if (limits["mode"] != "automatic" or
+            upcoming["source_bytes"] > float(limits["batch_source_gib"]) * 2**30):
+        return problem
+    if stop.is_set() or finishing_batch(stop):
+        return None
+    if not limits["cleanup_mosaics"] or not (runner.cloud_rows(project) or any(
+            b["state"] in {"locally_ready", "cloud_uploading"} for b in plan["batches"])):
+        return problem
+    progress("Local storage limit: checking saved Earth Engine tasks and verified cleanup before preparing more data.")
+    while True:
+        if not overlap.wait_for_room(project, plan, stop, progress, drain=True, storage_batch=upcoming, **watch):
+            return None
+        if stop.is_set() or finishing_batch(stop):
+            return None
+        problem = runner.storage_problem(project, upcoming)
+        if not problem:
+            progress("Enough local space is available. Continuing the saved plan.")
+            return ""
+        # Re-read after each cleanup. A previous sweep or inventory sync can
+        # invalidate the list of paths. Never publish from a directory listing.
+        work = _storage_work(project, plan, attempted)
+        if not work:
+            return problem
+        if stop.is_set() or finishing_batch(stop):
+            return None
+        batch, files = work
+        # One extra opportunity per path in this run. Failed siblings stay
+        # in their ordinary recovery queues and cannot create a busy loop.
+        attempted.update(files)
+        if not _retry_batch(project, plan, batch, files, progress):
+            plan["pipeline"].update(state="attention", detail="Storage recovery needs Cloud review. Files retained.")
+            write_json(project.root / "00_logs/lite_plan.json", plan)
+            return None
 
 
 def run_pipeline(project, plan, stop, progress, meter):
@@ -112,6 +221,7 @@ def run_pipeline(project, plan, stop, progress, meter):
     batches = plan["batches"]
     pipeline = plan.setdefault("pipeline", {})
     watch = {"on_verified": meter.verified} if meter else {}
+    storage_attempts = set()
     active = None
     stream = None
     streaming_job = None
@@ -265,16 +375,19 @@ def run_pipeline(project, plan, stop, progress, meter):
                             pass  # The incomplete batch still needs room to prepare missing work.
                         else:
                             problem = ""  # Proven complete outputs can resume their outstanding local cleanup.
-                    if problem and (active or overlap.active_batches(plan, rows)):
-                        if cleanup.owner is not None:
-                            cleanup.join()
+                    if problem:
+                        cleanup.join()
                         if not settle():
                             outcome = "attention"
                             break
-                        if not overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
-                            outcome = pipeline["state"]
+                        problem = recover_storage(project, plan, batch, problem, stop, progress, storage_attempts, watch)
+                        if problem is None:
+                            outcome = "paused" if stop.is_set() or finishing_batch(stop) else pipeline["state"]
                             break
-                        problem = runner.storage_problem(project, batch)
+                        represented, rows = overlap.refresh(project, plan, **watch)
+                        if not batch.get("local_finish_pending") and (
+                                runner.batch_verified(batch, represented) or overlap.submitted(batch, represented, rows)):
+                            continue
                     if problem:
                         record(batch, "storage_pause", problem)
                         outcome = "storage_pause"

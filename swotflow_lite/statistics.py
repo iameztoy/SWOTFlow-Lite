@@ -10,7 +10,7 @@ from swotflow_lite.statistics_details import collect_details, ReportSources
 from swotflow_lite.grouping import batch_tiles, input_groups, EXACT, HEMISPHERE, scope_groups, project_groups
 
 
-def collection_lineage(project: object, *, rows=(), read_history=None) -> dict:
+def collection_lineage(project: object, *, rows=(), read_history=None, groups=None) -> dict:
     """Expose unknown collection members without erasing this project's receipts.
 
     This is read-only accounting from the last complete inventory. It does not
@@ -80,8 +80,9 @@ def collection_lineage(project: object, *, rows=(), read_history=None) -> dict:
         known.update(sources_by_asset)
         memberships.update((asset_id, name) for asset_id, sources in sources_by_asset.items() for name in sources)
         owners = {}
+        acquisition = groups.acquisition if groups is not None else product_identity_key
         for asset_id, name in memberships:
-            owners.setdefault(product_identity_key(name) or name, set()).add((asset_id, name))
+            owners.setdefault(acquisition(name) or name, set()).add((asset_id, name))
         conflicts = [{"acquisition": identity, "assets": sorted({a for a, _ in values}),
                       "sources": sorted({n for _, n in values})}
                      for identity, values in owners.items() if len(values) > 1]
@@ -114,7 +115,7 @@ def snapshot(project: object) -> dict:
     @lru_cache(maxsize=1)
     def history():
         return read_project_snapshot(project.root)
-    lineage = collection_lineage(project, rows=cloud, read_history=history)
+    lineage = collection_lineage(project, rows=cloud, read_history=history, groups=groups)
     # A newer inventory can invalidate a previously VERIFIED queue receipt.
     if lineage["status"] == "current":
         observed = lineage.get("observed_sources", {})

@@ -480,10 +480,9 @@ class StreamingTests(unittest.TestCase):
     def test_partial_download_and_changed_local_tiff_keep_both_holds(self) -> None:
         self.exercise_partial_download(changed=True)
 
-    def exercise_partial_download(self, *, changed: bool) -> None:
-        """One pass has reached EE, one is local, and a third is waiting for NASA."""
+    def automatic_project(self):
         logs = self.worker.store.logs
-        project = SimpleNamespace(root=self.root, config={
+        return SimpleNamespace(root=self.root, config={
             "destination_parent": self.config.destination_parent,
             "processing": {"mosaics": str(self.path.parent), "raw_downloads": str(self.root / "raw")},
             "download": {"verified_downloads": True, "manifest_csv": str(logs / "download_manifest.csv")},
@@ -492,6 +491,50 @@ class StreamingTests(unittest.TestCase):
             "lite": {"mode": "automatic", "cleanup_mosaics": True, "cleanup_intermediates": False},
             "artifacts": {"report_csv": str(self.config.artifacts.report_csv),
                           "ee_asset_inventory_csv": str(self.config.artifacts.ee_asset_inventory_csv)}})
+
+    def test_storage_recovery_keeps_changed_tiff_and_verifies_sibling_under_original_id(self):
+        project = self.automatic_project()
+        project.config["lite"]["batch_source_gib"] = 2
+        self.store_proof(dict(self.proof, inputs={}))
+        self.batch.pop("local_finish_pending")
+        self.batch.update(state="upload_retry_pending", source_bytes=80)
+        write_json(self.worker.store.logs / "lite_plan.json", self.plan)
+        self.transport.complete_after = 1
+        self.transport.ee.data.listAssets.side_effect = lambda _: {"assets": list(self.transport.assets.values())}
+        self.transport.ee.data.listOperations.return_value = []
+        del self.worker.sync_earth_engine_inventory
+        self.config.upload.fail_fast = False
+        self.config.upload.completion_mode = "wait_for_ee"
+        self.worker.lite_batch_id = self.batch["id"]
+        self.stream.finish(dict(self.files))
+        with mock.patch.object(self.worker, "staged_bytes", return_value=99 * 2**30):
+            self.assertEqual(self.worker.run(), 2)
+        saved = {Path(r["local_file"]): r for r in self.worker.rows()}
+        self.assertEqual(len(saved), 2)
+        self.assertEqual({r["state"] for r in saved.values()}, {"WAITING_CAP"})
+        first, second = self.files
+        first[0].write_bytes(b"damaged")
+        self.worker.ready_stream = None
+        self.enterContext(mock.patch.object(runner, "make_cloud_worker", return_value=self.worker))
+        self.enterContext(mock.patch.object(runner, "cloud_rows", side_effect=lambda _: self.worker.rows()))
+        # This uploader fixture stores TIFFs in inputs/ instead of 03_mosaics/.
+        self.enterContext(mock.patch.object(runner, "storage_problem",
+            side_effect=lambda *_: "cap" if second[0].is_file() else ""))
+        events = []
+        problem = lookahead.recover_storage(project, self.plan, self.batch, "cap", self.stop,
+                                            events.append, set(), {})
+        self.assertEqual(problem, "", events)
+        self.assertEqual(self.transport.requests, [saved[second[0]]["request_id"]])
+        self.assertEqual(first[0].read_bytes(), b"damaged")
+        self.assertFalse(second[0].exists())
+        self.assertEqual(self.batch["local_holds"]["mosaic"], sorted(first[1][1]))
+        self.assertEqual(runner.verified_sources(project), second[1][1])
+        self.assertFalse(self.transport.objects)
+
+    def exercise_partial_download(self, *, changed: bool) -> None:
+        """One pass has reached EE, one is local, and a third is waiting for NASA."""
+        logs = self.worker.store.logs
+        project = self.automatic_project()
         self.store_proof(dict(self.proof, inputs={}))
         first, second = self.files
         missing = name("UTM35L", orbit="557")

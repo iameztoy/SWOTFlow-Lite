@@ -35,6 +35,7 @@ def verified_sources(project: object, groups=None) -> dict[str, dict]:
 def verified_source_evidence(project: object, groups=None, *, rows=None) -> tuple[dict[str, dict], list[dict]]:
     """Reject duplicate acquisition ownership instead of hiding it in a dictionary."""
     from swotflow.core.metadata import product_identity_key
+    identity = groups.acquisition if groups is not None else product_identity_key
     represented: dict[str, dict] = {}
     owners: dict[str, list] = {}
     conflicts = []
@@ -46,7 +47,7 @@ def verified_source_evidence(project: object, groups=None, *, rows=None) -> tupl
                                   "sources": sorted(sources), "assets": [row["asset_id"]]})
                 continue
             for name, checksum in sources.items():
-                key = product_identity_key(name) or name
+                key = identity(name) or name
                 owners.setdefault(key, []).append((name, checksum, row["asset_id"]))
     for key, entries in owners.items():
         if len({(name, asset) for name, _, asset in entries}) != 1:
@@ -293,6 +294,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
             return recovered
 
         recovery = RecoveryQueue(project, plan, stop, progress)
+        storage_attempts = set()
+        checked_storage = automatic and plan.get("pipeline", {}).get("state") == "storage_pause"
         for batch_number, batch, retry in recovery.attempts(before_idle=catch_up_cloud if automatic else None):
             if finishing_batch(stop):
                 break
@@ -360,14 +363,27 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 folder = project.root/'00_logs/lite_runs'/batch['id']/'grouped'
             recovery_ready = batch["state"] == "locally_ready" or completed_local_checkpoint(folder)
             problem = "" if recovery_ready else storage_problem(project, batch)
-            if problem and overlapping and overlap.active_batches(plan, cloud_rows(project)):
-                progress("Local storage limit: waiting for recorded ingestions and guarded cleanup before preparing more data.")
-                if not overlap.wait_for_room(project, plan, stop, progress, drain=True, **watch):
+            if problem and automatic:
+                from swotflow_lite.lookahead import recover_storage
+                checked_storage = True
+                problem = recover_storage(project, plan, batch, problem, stop, progress, storage_attempts, watch)
+                if problem is None:
+                    if not stop.is_set() and not finishing_batch(stop):
+                        return plan
                     break
-                problem = storage_problem(project, batch)
+                if batch["state"] in {"ee_verified", "ee_pending"}:
+                    represented, rows = overlap.refresh(project, plan, **watch)
+                    if batch_verified(batch, represented) or overlap.submitted(batch, represented, rows):
+                        continue
             if problem:
                 batch.update(state="storage_pause", detail=problem)
-                write_json(path, plan); progress(problem); break
+                if automatic:
+                    plan.setdefault("pipeline", {}).update(state="storage_pause", detail=problem)
+                write_json(path, plan)
+                progress(problem)
+                if automatic and not finishing_batch(stop):
+                    return plan
+                break
             state_path = folder/"automation_run.json"
             if meter:
                 meter.starting(batch, batch_number, batch["state"] == "pending" and not state_path.exists() and not batch.get("run_dir"))
@@ -425,7 +441,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                     write_json(path, plan)
         if finishing_batch(stop):
             return finish_for_export(project, plan, stop, progress, automatic)
-        if recovery.enabled and not overlapping:
+        if (recovery.enabled or checked_storage) and not overlapping:
             if automatic:
                 complete = bool(plan["batches"]) and all(b["state"] == "ee_verified" and
                            not b.get("cleanup_pending") for b in plan["batches"])
@@ -436,7 +452,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 # Local preparation alone does not certify Earth Engine coverage.
                 plan["pipeline"].update(state="ready", detail="Local run ended. Check batch status in Statistics.")
                 write_json(path, plan)
-        if (overlapping or recovery.enabled) and stop.is_set():
+        if (overlapping or recovery.enabled or checked_storage) and stop.is_set():
             plan.setdefault("pipeline", {}).update(state="paused", detail="Stopped after current stage; saved EE tasks may continue remotely.")
             write_json(path, plan)
     return plan

@@ -1,5 +1,11 @@
 # Release history
 
+## 0.23.4 - 18 December 2026
+
+- **Automatic storage recovery** checks saved Earth Engine tasks and attempts eligible retained uploads before a storage pause when verified local mosaic cleanup is enabled. Existing Cloud reservations take priority. Lite rechecks space after verified cleanup and continues when the next batch fits.
+- **Unresolved mosaics** keep their original receipts. Each eligible file gets at most one extra handoff for space per run, alongside the normal recovery schedule. Files without valid evidence remain held. If cleanup cannot free enough space, the configured storage limits still apply.
+- **Faster repeated coverage checks** reuse the acquisition identity parsed from each exact planned NASA filename. The app still reads current receipts, matches complete source groups and checks for conflicting ownership. Project databases, checksums, science settings and upload limits are unchanged.
+
 ## 0.23.3 - 18 December 2026
 
 - **Unattended recovery** gives due NASA retries priority over starting another download ahead of schedule. Automatic runs give eligible Cloud transfers a catch-up attempt before a prolonged NASA wait.

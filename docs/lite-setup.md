@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.2 can use their saved plans in v0.23.3. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.3 can use their saved plans in v0.23.4. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -204,6 +204,10 @@ Open **Process → Show performance, storage and cleanup settings**. New project
 | Automatic staging cap in **Cloud** | 3 GiB | Space reserved for uploads and tracked bucket copies |
 
 A batch keeps complete acquisition days together. An oversized day may require more space than the target. Leave room for extracted files as well as downloaded originals. The NASA network batch size controls a separate download queue.
+
+During **Fully automatic** processing with **Clean local mosaics after verified EE ingestion and matching provenance** enabled, Lite tries to make room before a storage pause. It checks active ingestions, gives existing reservations priority and can send eligible saved local groups. Lite checks disk space after verified cleanup and resumes preparation once the next batch fits. This uses the saved limits on bytes and free space. The folder can still contain TIFFs.
+
+This extra recovery pass is bounded. An unreadable TIFF can stay in **Statistics → Project integrity → Recovery queue** while other files proceed. A persistent storage pause means the next batch still cannot fit safely. Keep unverified copies, check the storage and Cloud settings, and use **Start / Resume** after resolving the limit.
 
 - **Clean downloaded and extracted files after verified processing** allows removal of originals after verified extraction and of extracted files after verified mosaicking.
 - **Clean local mosaics after verified EE ingestion and matching provenance** requires matching file and source records. Pending and failed local mosaics stay available for recovery.

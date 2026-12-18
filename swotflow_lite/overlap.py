@@ -116,6 +116,8 @@ def reconcile(project: object, progress, *, context: dict | None = None) -> None
                              for r in worker.rows() if r['state']=='VERIFIED')
         if project.config["lite"]["cleanup_mosaics"] and context.get('cleaned') != verified:
             count, size, errors = runner.cleanup_verified_mosaics(project, plan=context.get("plan"))
+            if count:
+                context["space_reclaimed"] = True
             if count or errors:
                 progress(f"Overlap cleanup: {count} verified files; {size/2**30:.3f} GiB; {len(errors)} retained errors.")
             if not errors:
@@ -161,7 +163,8 @@ def refresh(project: object, plan: dict, *, on_verified=None, persist=True) -> t
     return represented, rows
 
 
-def wait_for_room(project: object, plan: dict, stop, progress, *, current: str = "", drain: bool = False, on_verified=None) -> bool:
+def wait_for_room(project: object, plan: dict, stop, progress, *, current: str = "", drain: bool = False,
+                  on_verified=None, storage_batch=None) -> bool:
     """Wait interruptibly at the bound or at run end; timeout never means completion."""
     execution = project.config.get("execution", {})
     deadline = time.monotonic() + max(1, float(execution.get("wait_timeout_minutes", 720))) * 60
@@ -171,13 +174,24 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
     watch = {"on_verified": on_verified} if on_verified else {}
     context: dict = {"plan": plan}
     while not stop.is_set():
+        previously_cleaned = context.get("cleaned")
         reconcile(project, progress, context=context)
         # Each exit/wait branch saves both the evidence and scheduler status atomically.
         _, rows = refresh(project, plan, persist=False, **watch)
+        if storage_batch is not None:
+            # The publisher can resume a saved transfer under its original
+            # reservation. Leave the final completion check unchanged.
+            from swotflow_lite.transfer_retry import resumable_reservation
+            rows = [r for r in rows if r["state"] not in ACTIVE or not resumable_reservation(r)]
         pending = active_batches(plan, rows) - ({current} if current else set())
         operations = [row for row in rows if row["state"] == "INGESTING" and row.get("operation")]
         polling = active_batches(plan, operations) & pending
-        if not pending or (not drain and len(polling) < limit):
+        room = not pending or (not drain and len(polling) < limit)
+        if (storage_batch is not None and polling and len(polling) < limit
+                and (context.pop("space_reclaimed", False) or context.get("cleaned") != previously_cleaned)):
+            from swotflow_lite import runner
+            room = not runner.storage_problem(project, storage_batch)
+        if room:
             plan["pipeline"].update(state="ready", detail="")
             write_json(project.root/"00_logs/lite_plan.json", plan)
             return True

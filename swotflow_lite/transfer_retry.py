@@ -3,9 +3,20 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
-from swotflow.earthengine.cloud.recovery import independent_upload, staged_without_submission
+from swotflow.earthengine.cloud.recovery import deferred_submission, independent_upload, staged_without_submission
 from swotflow_lite.grouping import PlannedGroups
 from swotflow_lite.overlap import active_batches
+
+
+def resumable_reservation(row: dict) -> bool:
+    """Known automatic reservations that need their original publisher, not polling."""
+    if row.get("manual_import") or row.get("operation") or row.get("deleted_at") or not row.get("request_id"):
+        return False
+    if row["state"] == "STAGED":
+        return staged_without_submission(row)
+    if row["state"] in {"PREPARED", "TRANSFERRING"}:
+        return not row.get("generation") and not row.get("submitted_at")
+    return deferred_submission(row)
 
 
 def due(row: dict, batch_id: str, now: datetime) -> bool:
