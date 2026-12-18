@@ -199,6 +199,8 @@ def run_parallel(worker, items, deadline):
             # Reserve and launch only available slots, respecting aggregate staged bytes.
             pending_rows = worker.rows(pending_only=True)
             new_slots = max_tasks + 1 - len(pending_rows)
+            if worker.continue_transfers and sum(deferred_submission(row) for row in pending_rows) >= max_tasks:
+                new_slots = 0
             if stream is not None and not stream.has_batch_slot(pending_rows):
                 new_slots = 0
             if getattr(worker, "exclusive_retry_asset", "") and any(
@@ -275,17 +277,28 @@ def run_parallel(worker, items, deadline):
                     retryable = True
                     break
             if not monitorable and not retryable:
-                if waiting_for_bytes and not closed:
+                # All active EE slots can belong to saved requests whose replies
+                # were lost. Keep their IDs and generations. A staged sibling
+                # with no submission intent can use the normal staged retry path.
+                uncertain = sum(deferred_submission(row) for row in pending) if worker.continue_transfers else 0
+                if uncertain >= max_tasks:
+                    for row in pending:
+                        if row["state"] == "STAGED" and staged_without_submission(row) and not row.get("error"):
+                            row.update(state="TRANSFER_RETRY", retry_staged_read=True, deferred_at=utc(),
+                                       error="Staged file waiting for an available Earth Engine ingestion slot.")
+                            worker.save(row)
+                waiting_for_slot = bool(remaining and uncertain and new_slots <= 0)
+                if (waiting_for_bytes or waiting_for_slot) and not closed:
                     stream.wait(min(poll, 1))
                     continue
-                if waiting_for_bytes:
-                    worker.logger.warning(worker.staging_cap_message(remaining[0]))
+                if waiting_for_bytes or waiting_for_slot:
+                    reason = "Waiting for a saved Earth Engine submission to release capacity." if waiting_for_slot else ""
+                    worker.logger.warning(reason or worker.staging_cap_message(remaining[0]))
                     if worker.continue_transfers:
-                        # These TIFFs have no spare reservation. Keep them on disk and admit
-                        # smaller independent groups in later windows under the same cap.
+                        # These TIFFs have no spare reservation. Leave the bytes on disk.
                         for item in remaining:
                             try:
-                                worker.prepare(item, wait_for_capacity=True)
+                                worker.prepare(item, wait_for_capacity=True, capacity_reason=reason)
                             except MosaicProofError as exc:
                                 if not worker.hold_local_mosaic(item.local_file, str(exc)):
                                     raise

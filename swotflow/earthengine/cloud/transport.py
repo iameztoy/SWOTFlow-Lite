@@ -197,15 +197,40 @@ class GoogleTransport:
             raise
         self.http = http or storage_session(credentials, self.reconnect)
 
-    def request(self, method, url, *, action, **kwargs):
-        try:
-            return self.http.request(method, url, timeout=(30, 180), allow_redirects=False, **kwargs)
-        except requests.RequestException:
-            # Requests exceptions include bearer session URLs; never propagate/log them.
-            raise TransferInterrupted(f"{action}: network interruption; resume the saved queue.") from None
+    def request(self, method, url, *, action, bucket_check=False, **kwargs):
+        # Only the automatic controller can wait for read-only bucket checks.
+        # Uploads, object checks, deletion and EE submissions have their own journal.
+        reconnect = self.reconnect if bucket_check and method == "GET" else None
+        delay = RECONNECT_FIRST_SECONDS
+        while True:
+            retry_after = 0
+            try:
+                response = self.http.request(method, url, timeout=(30, 180), allow_redirects=False, **kwargs)
+            except requests.RequestException as exc:
+                # Requests exceptions can include bearer URLs. Never log the exception.
+                if reconnect and (isinstance(exc, requests.exceptions.SSLError) or
+                        isinstance(exc, requests.exceptions.ProxyError) and re.search(r"\b(?:403|407)\b", str(exc))):
+                    raise CloudServiceError(f"{action}: Check the proxy and trusted certificates.") from None
+                if not reconnect or not isinstance(exc, (requests.Timeout, requests.ConnectionError,
+                                                          requests.exceptions.ChunkedEncodingError)):
+                    raise TransferInterrupted(f"{action}: network interruption; resume the saved queue.") from None
+            else:
+                if not reconnect or response.status_code not in TEMPORARY_GOOGLE_STATUS:
+                    return response
+                try:
+                    retry_after = Retry().get_retry_after(response) or 0
+                except InvalidHeader:
+                    pass
+                response.close()
+            seconds = max(delay, retry_after)
+            reconnect.report(f"{action}: temporary Cloud interruption. Retrying in {seconds:g} seconds.")
+            if reconnect.wait(seconds):
+                raise GoogleReconnectStopped("Cloud check stopped. The saved queue can resume.")
+            delay = min(delay * 2, RECONNECT_MAX_SECONDS)
 
     def bucket_info(self):
-        r = self.request("GET", f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}", action="Read bucket")
+        r = self.request("GET", f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}",
+                         action="Read bucket", bucket_check=True)
         if r.status_code != 200:
             raise CloudHTTPError("Read bucket", r.status_code)
         result = r.json()
@@ -219,7 +244,7 @@ class GoogleTransport:
         if self.config.delete_after_verification:
             required.append("storage.objects.delete")
         permissions = self.request("GET", f"https://storage.googleapis.com/storage/v1/b/{quote(self.config.bucket, safe='')}/iam/testPermissions",
-            action="Check bucket permissions", params=[("permissions", name) for name in required])
+            action="Check bucket permissions", bucket_check=True, params=[("permissions", name) for name in required])
         if permissions.status_code != 200:
             raise CloudHTTPError("Check bucket permissions", permissions.status_code)
         missing = set(required) - set(permissions.json().get("permissions", []))
@@ -235,7 +260,7 @@ class GoogleTransport:
         params = {"fields": "nextPageToken,items(name,generation,size)", "maxResults": 1000}
         seen, objects = set(), {}
         while True:
-            response = self.request("GET", url, action="Check shared bucket usage", params=dict(params))
+            response = self.request("GET", url, action="Check shared bucket usage", bucket_check=True, params=dict(params))
             if response.status_code != 200:
                 raise CloudHTTPError("Check shared bucket usage", response.status_code)
             page = response.json()

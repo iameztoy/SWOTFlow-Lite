@@ -352,6 +352,67 @@ class CloudParallelTests(unittest.TestCase):
         self.assertFalse(self.transport.objects)
         self.assertEqual(cloud_metrics(self.config.artifacts.report_csv)["Cloud EE ingestions verified"], "2")
 
+    def test_lost_ee_reply_with_one_batch_slot_parks_next_tiff_until_catch_up(self):
+        first, following = self.two_batch_plan()
+        original = self.transport.submit
+        requests = []
+        def lose(request_id, manifest):
+            requests.append(request_id)
+            original(request_id, manifest)
+            raise TimeoutError("interrupted reply")
+
+        with mock.patch.object(self.transport, "submit", side_effect=lose):
+            self.assertEqual(self.run_worker(), 2)
+            first_id = self.worker.journal.get(first.asset_id)["request_id"]
+            self.worker.lite_batch_id = "following"
+            proof = self.worker.store.artifact(following.local_file)
+            self.worker.prepared_files = {following.local_file: (proof["sha256"], proof["sources"])}
+            stream = mock.Mock(cancelled=False)
+            stream.read.return_value = (self.worker.prepared_files, True)
+            stream.has_batch_slot.side_effect = lambda rows: not rows
+            self.worker.ready_stream = stream
+            with mock.patch.object(self.worker, "plan_stream_files", return_value=[following]):
+                self.assertEqual(self.worker.run(), 2)
+        self.assertEqual(requests, [first_id] * 4)
+        waiting = self.worker.journal.get(following.asset_id)
+        self.assertEqual(waiting["state"], "WAITING_CAP")
+        self.assertIn("saved Earth Engine submission", waiting["error"])
+        self.assertTrue(following.local_file.is_file())
+        self.assertEqual(self.worker.staged_bytes(), first.local_file.stat().st_size)
+        self.assertEqual(len(self.transport.objects), 1)
+        self.worker.ready_stream = None
+        self.items = [following]
+        self.assertEqual(self.run_worker(), 0)
+        self.assertEqual({row["state"] for row in self.worker.rows()}, {"VERIFIED"})
+        self.assertEqual(len(self.transport.operations), 2)
+        self.assertEqual(self.transport.requests[-1], waiting["request_id"])
+        self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertEqual(self.worker.staged_bytes(), 0)
+
+    def test_uncertain_ee_slot_retains_an_already_staged_sibling_without_resending_bytes(self):
+        first, following = self.two_batch_plan()
+        self.config.upload.max_active_ingestions = 1
+        for item in (first, following):
+            row = self.worker.prepare(item)
+            self.worker.prepare_transfer(row)
+            generation = self.transport.upload(row, item.local_file, self.worker.secrets)
+            row.update(generation=generation, state="STAGED", staged_at="saved")
+            self.worker.save(row)
+        self.items = []
+        with mock.patch.object(self.transport, "submit", side_effect=TimeoutError("temporary")):
+            self.assertEqual(self.run_worker(), 2)
+        parked = self.worker.journal.get(following.asset_id)
+        self.assertEqual(parked["state"], "TRANSFER_RETRY")
+        self.assertTrue(parked["retry_staged_read"])
+        self.assertFalse(parked.get("submitted_at"))
+        self.assertEqual(len(self.transport.objects), 2)
+        self.worker.lite_batch_id = "following"
+        self.items = [following]
+        self.assertEqual(self.run_worker(), 0)
+        self.assertEqual(self.transport.events.count(("transfer", following.asset_id)), 1)
+        self.assertEqual(len(self.transport.requests), 2)
+        self.assertEqual(self.worker.staged_bytes(), 0)
+
     def test_following_batch_recovers_previous_mosaic_under_one_slot_and_accounts_once(self):
         first, following, parked = self.interrupt_first_batch()
         self.config.lite_max_pending_batches = 1

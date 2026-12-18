@@ -165,6 +165,16 @@ def run_pipeline(project, plan, stop, progress, meter):
         cleanup.join()
         return settle()
 
+    def before_nasa_idle():
+        nonlocal represented, rows
+        from swotflow.earthengine.cloud.recovery import independent_upload
+        if not any(independent_upload(row) for row in rows):
+            return True
+        if not retry_deferred_transfers(project, plan, stop, progress):
+            return False
+        represented, rows = overlap.refresh(project, plan, **watch)
+        return True
+
     def start_next_download():
         nonlocal early
         if cleanup.owner is not None:
@@ -176,7 +186,8 @@ def run_pipeline(project, plan, stop, progress, meter):
                 return
             early.close()
             early = None
-        if retry or number >= len(batches) or stop.is_set() or finishing_batch(stop) or (active and not active[1].done()):
+        if (retry or number >= len(batches) or stop.is_set() or finishing_batch(stop)
+                or not recovery.can_start_early_download() or (active and not active[1].done())):
             return
         upcoming = batches[number]
         if runner.batch_verified(upcoming, represented) or overlap.submitted(upcoming, represented, rows):
@@ -217,7 +228,8 @@ def run_pipeline(project, plan, stop, progress, meter):
         represented, rows = overlap.refresh(project, plan, **watch)
         try:
             recovery = RecoveryQueue(project, plan, stop, progress)
-            for number, batch, retry in recovery.attempts(before_nasa_wait, lambda: early is None or early.foreground.is_set()):
+            for number, batch, retry in recovery.attempts(before_nasa_wait, lambda: early is None or early.foreground.is_set(),
+                                                          before_idle=before_nasa_idle):
                 if cleanup.owner is not None and cleanup.future.done():
                     cleanup.join()
                 if stop.is_set() or finishing_batch(stop):

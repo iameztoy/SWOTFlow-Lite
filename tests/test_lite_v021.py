@@ -36,6 +36,143 @@ class RecoveryTests(unittest.TestCase):
             self.clock.monotonic.return_value = deadline
         return not stop.is_set()
 
+    def test_partial_outage_and_late_missing_tiff_finish_all_sources_without_resume(self):
+        self.exercise_outage_and_missing_tiff("100")
+
+    def test_partial_outage_and_missing_eleven_source_mosaic_in_same_window(self):
+        self.exercise_outage_and_missing_tiff("042")
+
+    def exercise_outage_and_missing_tiff(self, missing_pass):
+        """Real GDAL, scheduling, transfer journal and cleanup with simulated services and clock."""
+        import subprocess
+        from swotflow.core.gdal import DEFAULT_GDAL_PYTHON, build_gdal_runtime_env
+        if not Path(DEFAULT_GDAL_PYTHON).is_file() or fixtures.gdal is not None:
+            self.skipTest("Run with the app Python and a configured GDAL worker")
+        from swotflow.earthengine.cloud import worker
+        from tests.test_cloud_upload import FakeTransport, MemorySecrets
+
+        def create_raster(path):
+            script = ("from tests.test_lite_partial_batch import PartialBatchTests; "
+                      "import sys; PartialBatchTests.write_source(sys.argv[1])")
+            subprocess.run([str(DEFAULT_GDAL_PYTHON), "-B", "-c", script, str(path)], check=True,
+                           cwd=Path(__file__).resolve().parents[1], env=build_gdal_runtime_env(DEFAULT_GDAL_PYTHON))
+
+        t = fixtures.PartialBatchTests()
+        self.addCleanup(t.doCleanups)
+        t.write_source = create_raster
+        t.setUp()
+        t.config["gdal"]["python"] = str(DEFAULT_GDAL_PYTHON)
+        t.config["lite"].update(mode="automatic", prepare_one_ahead=True, unattended_recovery=True,
+                                retry_groups=True, cleanup_mosaics=True)
+        t.config.update(destination_parent="projects/example/assets/collection")
+        t.config["cloud_upload"].update(project="example-project", bucket="fixture-staging")
+        t.config["upload"].update(fail_fast=False)
+        t.config["download"].update(end_date="2023-10-20", batch_size=50)
+        delayed = [name(t.tiles[i % 2], scene=f"{i % 8 + 1:03d}F", orbit=f"{100+i//8:03d}") for i in range(56)]
+        healthy = [name(t.tiles[i % 2], scene=f"{i+1:03d}F", orbit="042") for i in range(11)]
+        following = name(t.tiles[0], day="20231020", orbit="207")
+        batches, previews = [], {}
+        data = t.orig.read_bytes()
+        for t.day, t.names in [("2023-09-20", healthy + delayed), ("2023-10-20", [following])]:
+            t.bytes = dict.fromkeys(t.names, data)
+            t.catalogue()
+            t.batch.update(id=t.day, state="pending", source_bytes=len(t.names)*len(data), detail="")
+            batches.append(t.batch)
+            previews[t.day] = t.preview
+        plan = dict(scope=dict(tiles=t.tiles, start=batches[0]["start"], end=t.day),
+                    science=planner.science_identity(t.config), batches=batches)
+        project.write_json(t.project.root / "00_logs/lite_plan.json", plan)
+
+        service = FakeEarthaccess([])
+        fetched = []
+        def fetch(granules, local_path, **kwargs):
+            paths = [Path(local_path) / g.name for g in granules]
+            for path in paths:
+                if path.name in delayed and not self.waits:
+                    continue
+                path.write_bytes(data)
+                fetched.append(path.name)
+            if any(not p.exists() for p in paths):
+                raise RuntimeError("Simulated. Status code: 502")
+            return paths
+
+        service.download = fetch
+        cloud = FakeTransport()
+        cloud.upload_isolated = cloud.upload
+        cloud.complete_after = 1
+        cloud.ee.data.listAssets.side_effect = lambda _: {"assets": list(cloud.assets.values())}
+        cloud.ee.data.listOperations.return_value = []
+        operation = cloud.operation
+        def confirm(key):
+            result = operation(key)
+            if result["done"]:
+                asset = cloud.assets[cloud.operations[key]["manifest"]["name"]]
+                for band in asset["bands"]:
+                    band["grid"] = dict(crsCode="EPSG:32735", dimensions=dict(width=8, height=6),
+                                        affineTransform=dict(translateX=500050, scaleX=100,
+                                                             translateY=900050, scaleY=-100))
+            return result
+        cloud.operation = confirm
+        make = runner.make_cloud_worker
+        def create_worker(project):
+            w = make(project)
+            w.config.execution.task_poll_seconds = .05
+            return w
+
+        # Lose one TIFF either while NASA is unavailable or on the last timed retry.
+        lost = []
+        prepare = worker.CloudUploader.prepare
+        def interrupt(w, item, **kwargs):
+            if not lost and f"_{missing_pass}_MOSA_" in item.local_file.name:
+                if stream := w.ready_stream:
+                    # Do not let a fast publisher remove the file while the
+                    # producer is still recording its final group checkpoint.
+                    with stream._changed:
+                        self.assertTrue(stream._changed.wait_for(lambda: stream._closed, timeout=30))
+                lost.append(item.local_file)
+                item.local_file.unlink()
+            return prepare(w, item, **kwargs)
+
+        def wait(deadline, stop, poll=None):
+            self.assertEqual(set(fetched), set(healthy + [following]))
+            pending = statistics.snapshot(t.project)["tables"]["download_gaps"]
+            expected_holds = [(n, "download_pending") for n in delayed]
+            if missing_pass == "042":
+                expected_holds.extend((n, "mosaic_pending") for n in healthy)
+            self.assertCountEqual([(r["filename"], r["state"]) for r in pending], expected_holds)
+            self.assertTrue(any("_207_MOSA_" in key for key in cloud.assets))
+            return self.advance(deadline, stop, poll)
+        for mod, attr, repl in [
+            (download, "import_earthaccess", lambda: service),
+            (download, "build_download_preview", lambda config, **kw: previews[config.start_date]),
+            (automation, "build_download_preview", lambda config, **kw: previews[config.start_date]),
+            (worker, "GoogleTransport", lambda *_: cloud),
+            (worker, "SessionSecrets", lambda *_: MemorySecrets()),
+            (worker.CloudUploader, "prepare", interrupt),
+            (runner, "make_cloud_worker", create_worker),
+            (runner, "storage_problem", lambda *_: ""),
+            (runner, "sync_and_cleanup", mock.Mock()),
+            (unattended, "wait_until", wait),
+            (requests.Session, "send", mock.Mock(side_effect=AssertionError("No live network in test"))),
+        ]:
+            self.enterContext(mock.patch.object(mod, attr, repl))
+        result = runner.run(t.project, self.stop, self.events.append)
+        self.assertEqual(result["pipeline"]["state"], "complete", self.events[-12:])
+        self.assertEqual(self.waits, [60])
+        self.assertEqual(len(lost), 1)
+        expected = {n: v for b in batches for n, v in b["expected"].items()}
+        self.assertEqual(runner.verified_sources(t.project, runner.project_groups(t.project, result)), expected)
+        self.assertEqual(len(cloud.requests), 9)
+        self.assertEqual(len(cloud.assets), 9)
+        self.assertEqual(len(set(fetched)), len(expected))
+        self.assertEqual(fetched.count(following), 1)
+        self.assertFalse(cloud.objects)
+        self.assertFalse(statistics.snapshot(t.project)["tables"]["download_gaps"])
+        before = list(fetched)
+        runner.run(t.project, self.stop, self.events.append)
+        self.assertEqual(fetched, before)
+        self.assertEqual(len(cloud.requests), 9)
+
     def test_long_502_and_proxy_outage_retains_every_source_in_grouped_lookahead(self):
         t = fixtures.PartialBatchTests()
         self.addCleanup(t.doCleanups)
@@ -117,6 +254,54 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(next(resumed.attempts()), (1, batches[0], False))
         self.assertNotIn("nasa_retry", batches[0])
         self.assertEqual(self.waits, [60])
+
+    def test_overdue_retry_has_priority_over_another_prefetch_and_cloud_catches_up_once(self):
+        batches = [dict(id=str(n), state="pending", tile="UTM30N", start="2025-07-01",
+                        expected={"a": {}, "b": {}}) for n in range(3)]
+        fake = SimpleNamespace(root=Path("."), config={"lite": {"unattended_recovery": True, "mode": "prepare"}})
+        self.enterContext(mock.patch.object(unattended, "write_json"))
+        queue = unattended.RecoveryQueue(fake, {"batches": batches}, self.stop, self.events.append)
+        order = []
+        attempts = queue.attempts(lambda: order.append("settle") or True,
+                                  before_idle=lambda: order.append("cloud") or True)
+        failure = SimpleNamespace(nasa_issue="temporary", nasa_retry_after=0, unverified_sources=["a"])
+        self.assertEqual(next(attempts), (1, batches[0], False))
+        batches[0].update(state="download_pending")
+        queue.schedule(batches[0], failure)
+        self.assertTrue(queue.can_start_early_download())
+        self.assertEqual(next(attempts), (2, batches[1], False))
+        self.clock.monotonic.return_value = 60
+        self.assertFalse(queue.can_start_early_download())
+        self.assertEqual(next(attempts), (1, batches[0], True))
+        queue.schedule(batches[0], failure)
+        self.assertEqual(next(attempts), (3, batches[2], False))
+        self.assertEqual(order, [])
+        self.assertEqual(next(attempts), (1, batches[0], True))
+        self.assertEqual(order[:2], ["settle", "cloud"])
+        queue.schedule(batches[0], failure)
+        self.assertEqual(next(attempts), (1, batches[0], True))
+        batches[0]["state"] = "ee_verified"
+        self.assertEqual(list(attempts), [])
+        self.assertEqual(order.count("cloud"), 1)
+        self.assertEqual(self.waits, [300, 900])
+
+    def test_persistent_mosaic_hold_after_last_nasa_retry_obeys_opt_in_and_budget(self):
+        self.enterContext(mock.patch.object(unattended, "write_json"))
+        for enabled in (False, True):
+            with self.subTest(retry_groups=enabled):
+                batch = dict(id="july", tile="UTM30N", start="2025-07-01", state="pending", expected={"a": {}})
+                config = {"lite": {"unattended_recovery": True, "mode": "prepare", "retry_groups": enabled}}
+                fake = SimpleNamespace(root=Path("."), config=config)
+                queue = unattended.RecoveryQueue(fake, {"batches": [batch]}, self.stop, self.events.append)
+                attempts = queue.attempts()
+                self.assertFalse(next(attempts)[2])
+                batch.update(state="download_pending")
+                queue.schedule(batch, SimpleNamespace(nasa_issue="temporary", nasa_retry_after=0,
+                                                       unverified_sources=["a"]))
+                self.assertTrue(next(attempts)[2])
+                batch.update(state="mosaic_pending", unverified_sources=["a"])
+                self.assertEqual(list(attempts), [(1, batch, True)] if enabled else [])
+                self.assertEqual(batch["state"], "mosaic_pending")
 
     def test_local_proof_hold_keeps_an_independent_nasa_retry_live(self) -> None:
         from swotflow_lite.partial_batch import hold_mosaic_sources
@@ -290,6 +475,34 @@ class RecoveryTests(unittest.TestCase):
 
 
 class ControlsTests(unittest.TestCase):
+    def test_windows_automatic_run_holds_sleep_guard_between_stages_and_releases_on_error(self):
+        from swotflow.core import power
+        from tests.test_lite_review import LiteReviewTests
+        fixture = LiteReviewTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
+        fixture.save_plan([fixture.batch()])
+        flags = power.ES_CONTINUOUS
+        active = flags | power.ES_SYSTEM_REQUIRED
+        def set_flags(value):
+            nonlocal flags
+            previous, flags = flags, value
+            return previous
+        kernel = SimpleNamespace(SetThreadExecutionState=set_flags)
+        def process(*args):
+            self.assertEqual(flags, active)
+            with power.keep_system_awake():
+                self.assertEqual(flags, active)
+            self.assertEqual(flags, active)
+            raise RuntimeError("interrupted during sync")
+        with mock.patch.object(power.platform, "system", return_value="Windows"), \
+                mock.patch.object(power.ctypes, "windll", SimpleNamespace(kernel32=kernel), create=True), \
+                mock.patch.object(runner, "validate"), mock.patch.object(lookahead, "run_pipeline", process), \
+                self.assertRaisesRegex(RuntimeError, "during sync"):
+            runner.run(fixture.project, threading.Event())
+        self.assertEqual(flags, power.ES_CONTINUOUS)
+
     def test_stop_and_checkpoint_interrupt_an_hour_wait_without_polling(self):
         from swotflow_lite.handoff import TransferStop
         stop = TransferStop()

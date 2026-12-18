@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.1 can use their saved plans in v0.23.2. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.2 can use their saved plans in v0.23.3. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -119,7 +119,11 @@ In **Process**, select **Unattended recovery** (off by default), choose **Projec
 
 Independent complete groups can proceed. Affected mosaics wait for every expected source to pass verification. **Process** shows the next check in local time. **Statistics → Project integrity** lists held inputs and the batches table shows retry times in UTC. Verified files and recorded Cloud operations keep their usual Resume and cleanup checks.
 
-Leave SWOTFlow open and the computer awake and connected. **Stop after current stage** interrupts the wait. Closing the window during a run asks for confirmation. A reboot or sign-out still requires reopening the project and resuming it. Storage limits, rejected credentials, certificate failures and conflicts in source or asset records need attention.
+For one extra local attempt, also select **Retry held extraction and mosaic groups once after other batches**. The app waits for the uploader to report late failures before choosing which groups to retry. This includes a missing TIFF discovered after the last NASA retry. If a repair still fails, its sources stay in the recovery queue.
+
+Resume uses the saved catalogue and version choices. Each mosaic needs its complete set of selected sources. An Earth Engine submission counts as pending until the asset and its recorded sources are verified. Use a new catalogue search to look for later NASA publications.
+
+Leave SWOTFlow open and the computer powered and connected. During automatic runs, SWOTFlow asks Windows to prevent idle sleep through Cloud and NASA waits. The display can turn off. **Stop after current stage** interrupts the wait. Closing the window during a run asks for confirmation. A reboot or sign-out still requires reopening the project and resuming it. Storage limits, rejected credentials, certificate failures and conflicts in source or asset records need attention.
 
 The download summary counts selected sources separately from excluded versions and out-of-window matches. Sources covered by verified EE assets and sources covered by verified local mosaics have separate counts. A local mosaic still needs EE confirmation. For individual files, check **Statistics → Files and lineage → NASA inputs awaiting recovery** and the batch's `download_preview.csv`.
 

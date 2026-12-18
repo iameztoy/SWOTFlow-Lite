@@ -1,5 +1,13 @@
 # Release history
 
+## 0.23.3 - 18 December 2026
+
+- **Unattended recovery** gives due NASA retries priority over starting another download ahead of schedule. Automatic runs give eligible Cloud transfers a catch-up attempt before a prolonged NASA wait.
+- **Retry held extraction and mosaic groups once after other batches** now includes problems reported by the uploader after the controller moves on, including a late failure after the final NASA retry. Unresolved groups remain visible and incomplete.
+- **Cloud uploads** can wait through temporary bucket check failures. If Earth Engine accepts a request but the reply is lost, the saved request keeps its ID. Other TIFFs can wait safely on disk or in staging when the ingestion slots are full.
+- **Windows** requests protection from automatic idle sleep throughout automatic processing, including Cloud waits. A reboot or sign-out still requires Start / Resume.
+- Existing plans, source checks, mosaicking, staging limits and Earth Engine verification stay in place. Both recovery options retain their saved settings.
+
 ## 0.23.2 - 18 December 2026
 
 - **Automatic recovery** now checks the remaining local mosaics after verified cleanup when part of a batch is waiting for NASA. A TIFF already confirmed in Earth Engine can be reused without sending a deleted local copy to the uploader.

@@ -218,7 +218,7 @@ class CloudUploader(EarthEngineUIUploader):
                       verification_source="ee.data.getAsset + revision/metadata" if row["state"] == "VERIFIED" else "")
         self.report.upsert(report, durable=True)
 
-    def prepare(self, item, *, wait_for_capacity=False, retry_batch=""):
+    def prepare(self, item, *, wait_for_capacity=False, retry_batch="", capacity_reason=""):
         existing = self.journal.get(item.asset_id)
         proof = self.store.artifact(item.local_file)
         # Existing reservations need a fresh check here. For a new reservation
@@ -250,7 +250,7 @@ class CloudUploader(EarthEngineUIUploader):
                 raise ValueError("Pending Cloud history uses another bucket/prefix. Restore those settings and reconcile it first.")
             if wait_for_capacity:
                 if existing["state"] == "LOCAL_RETRY":
-                    existing.update(capacity_pending=True, error=self.staging_cap_message(item))
+                    existing.update(capacity_pending=True, error=capacity_reason or self.staging_cap_message(item))
                     self.save(existing)
                 return existing
             if retry_batch:
@@ -319,7 +319,7 @@ class CloudUploader(EarthEngineUIUploader):
         if measured is not None:
             row["manifest"]["properties"].update(swot_source_count=len(proof["sources"]), swot_valid_source_count=measured)
         if wait_for_capacity:
-            row.update(state="WAITING_CAP", error=self.staging_cap_message(item))
+            row.update(state="WAITING_CAP", error=capacity_reason or self.staging_cap_message(item))
         self.save(row)
         return row
 

@@ -64,11 +64,14 @@ def keep_system_awake(
     if keep_display_awake:
         flags |= ES_DISPLAY_REQUIRED
 
+    previous = kernel32.SetThreadExecutionState(flags)
     try:
-        kernel32.SetThreadExecutionState(flags)
         yield
     finally:
-        kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+        # Windows returns the prior thread flags. A nested stage must leave
+        # the controller's system-awake request intact between batches.
+        if previous:
+            kernel32.SetThreadExecutionState(previous | ES_CONTINUOUS)
 
 
 def windows_automation_reboot_warnings(now: datetime | None = None) -> list[str]:

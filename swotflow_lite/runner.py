@@ -271,7 +271,9 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     from swotflow_lite.handoff import cloud_operation, finish_for_export, finishing_batch
     operation = cloud_operation(project, progress) if automatic else lite_lock(project.root)
     from swotflow.earthengine.cloud.reconnect import automatic_reconnect
-    with automatic_reconnect(stop if automatic else None, progress), operation, on_run_exit(project, automatic, plan, stop, progress):
+    with (engine.keep_system_awake(enabled=automatic, keep_display_awake=False),
+          automatic_reconnect(stop if automatic else None, progress), operation,
+          on_run_exit(project, automatic, plan, stop, progress)):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline
             from swotflow_lite.adaptive import schedule
@@ -283,8 +285,15 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 BatchCleanup(project, plan, stop, progress, None).recover()
         if automatic:
             sync_and_cleanup(project, progress)
+
+        def catch_up_cloud():
+            from swotflow_lite.lookahead import retry_deferred_transfers
+            recovered = retry_deferred_transfers(project, plan, stop, progress)
+            overlap.refresh(project, plan, **watch)
+            return recovered
+
         recovery = RecoveryQueue(project, plan, stop, progress)
-        for batch_number, batch, retry in recovery.attempts():
+        for batch_number, batch, retry in recovery.attempts(before_idle=catch_up_cloud if automatic else None):
             if finishing_batch(stop):
                 break
             if stop.is_set():
@@ -400,10 +409,7 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
                 break
         else:
             if automatic and not stop.is_set() and not finishing_batch(stop):
-                from swotflow_lite.lookahead import retry_deferred_transfers
-                recovered = retry_deferred_transfers(project, plan, stop, progress)
-                overlap.refresh(project, plan, **watch)
-                if not recovered:
+                if not catch_up_cloud():
                     plan.setdefault("pipeline", {}).update(state="paused" if stop.is_set() else "attention",
                         detail="Cloud catch-up is unfinished. The pending TIFFs and receipts are retained.")
                     write_json(path, plan)

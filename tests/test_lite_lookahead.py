@@ -159,10 +159,19 @@ class SchedulerTests(unittest.TestCase):
     def test_cloud_reservation_does_not_hide_a_local_rebuild_on_resume(self):
         self.exercise_persistent_file_failure(local=True, reserved=True)
 
-    def exercise_persistent_file_failure(self, *, local: bool, reserved: bool = False) -> None:
+    def test_publisher_reports_first_hold_during_next_window_and_recovers_in_this_run(self):
+        self.exercise_persistent_file_failure(local=True, recover=True)
+
+    def test_final_publisher_hold_retried_without_another_window(self):
+        self.exercise_persistent_file_failure(local=True, recover=True, last=True)
+
+    def exercise_persistent_file_failure(self, *, local: bool, reserved: bool = False,
+                                         recover: bool = False, last: bool = False) -> None:
         from pathlib import Path
-        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False)
+        self.config["lite"].update(mode="automatic", prepare_one_ahead=True, recover_staging=False,
+                                   retry_groups=recover, unattended_recovery=last)
         first, next_batch = [self.batch(day=f"2023-09-{i}", filename=fixtures.name(day=f"202309{i}")) for i in [20, 21]]
+        held_id = (next_batch if last else first)["id"]
         self.save_plan([first, next_batch])
         rows, prepared, sent = {}, [], []
         unavailable = True
@@ -177,7 +186,7 @@ class SchedulerTests(unittest.TestCase):
             key = batch["id"]
             sent.append(key)
             path, (_, sources) = next(iter(files.items()))
-            parked = key == first["id"] and unavailable
+            parked = key == held_id and unavailable and (not recover or sent.count(key) == 1)
             if parked and reserved:
                 rows[key] = dict(asset_id=key, local_file=str(path), sha256="abc", receipt={"sources":sources},
                                  state="TRANSFER_RETRY", local_proof_hold=True)
@@ -197,6 +206,13 @@ class SchedulerTests(unittest.TestCase):
                 (lookahead, "publish", publish)]:
                 stack.enter_context(mock.patch.object(module, attribute, replacement))
             partial = runner.run(self.project, threading.Event())
+            if recover:
+                self.assertEqual(prepared, [first["id"], next_batch["id"], held_id])
+                self.assertEqual(sent, prepared)
+                self.assertEqual(partial["pipeline"]["state"], "complete")
+                self.assertTrue(all(b["state"] == "ee_verified" and not b.get("local_holds")
+                                    for b in partial["batches"]))
+                return
             self.assertEqual([b["state"] for b in partial["batches"]],
                              ["mosaic_pending" if local else "upload_retry_pending", "ee_verified"])
             extra_attempt = reserved or not local

@@ -93,6 +93,46 @@ class UnattendedGoogleTests(unittest.TestCase):
                 send.assert_called_once()
         self.stop.wait.assert_not_called()
 
+    def test_automatic_bucket_checks_resume_the_same_read_only_request(self):
+        cloud = transport.GoogleTransport.__new__(transport.GoogleTransport)
+        cloud.config = CloudConfig("example-project", "example-bucket", shared_bucket=True)
+        cloud.reconnect = reconnect.current_reconnect()
+        cloud.http = mock.Mock()
+        cloud.http.request.side_effect = [
+            response(503, **{"Retry-After": "75"}), response(200, b'{"storageClass":"STANDARD"}'),
+            requests.ReadTimeout("private URL"), response(502),
+            response(200, b'{"permissions":["storage.objects.create","storage.objects.get",'
+                          b'"storage.objects.delete","storage.objects.list"]}'),
+            response(200, b'{"nextPageToken":"next"}'), response(429), response(200),
+        ]
+        self.assertEqual(cloud.bucket_info()["storageClass"], "STANDARD")
+        self.assertEqual(cloud.object_sizes(), {})
+        self.assertEqual([c.args[0] for c in self.stop.wait.call_args_list], [75, 15, 30, 15])
+        calls = cloud.http.request.call_args_list
+        self.assertEqual(calls[-1], calls[-2])
+        self.assertEqual(calls[-1].kwargs["params"]["pageToken"], "next")
+        self.assertTrue(all(c.args[0] == "GET" for c in calls))
+        self.assertNotIn("private URL", str(self.messages))
+
+    def test_bucket_check_stops_on_denial_or_stop_and_never_replays_a_write(self):
+        cloud = transport.GoogleTransport.__new__(transport.GoogleTransport)
+        cloud.config = CloudConfig("example-project", "example-bucket")
+        cloud.reconnect = reconnect.current_reconnect()
+        cloud.http = mock.Mock()
+        cloud.http.request.side_effect = [response(403), requests.exceptions.SSLError("bad certificate"),
+                                          requests.exceptions.ProxyError("Denied 407"), response(503), response(503)]
+        with self.assertRaises(transport.CloudHTTPError):
+            cloud.bucket_info()
+        for _ in range(2):
+            with self.assertRaises(transport.CloudServiceError):
+                cloud.bucket_info()
+        self.assertEqual(cloud.request("POST", "fixture", action="upload").status_code, 503)
+        self.stop.wait.assert_not_called()
+        self.stop.wait.return_value = True
+        with self.assertRaises(transport.GoogleReconnectStopped):
+            cloud.bucket_info()
+        self.assertEqual(cloud.http.request.call_count, 5)
+
     def test_parallel_storage_worker_inherits_controller_refresh_policy(self):
         cred = credentials()
         ee = mock.Mock()

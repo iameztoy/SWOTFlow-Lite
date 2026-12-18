@@ -15,22 +15,24 @@ def decoder_crashed(result) -> bool:
             and (code in signals or (code & 0xFFFFFFFF) in {0xC0000005, 0xC00000FD}))
 
 
-def batch_attempts(batches: list[dict], retry_groups=False) -> Iterator[tuple[int, dict, bool]]:
-    """Keep normal batch order. Retry each deferred window at most once per invocation."""
-    def eligible(batch):
-        if batch["state"] == "download_pending" and not batch.get("nasa_retry"):
-            return True
-        names = batch.get("unverified_sources")
-        return (retry_groups and batch["state"] in {"source_read_pending", "mosaic_pending"}
-                and bool(names) and set(names) <= batch["expected"].keys())
+def held_group_due(batch: dict) -> bool:
+    """Only named, in-scope groups can be retried without an operator decision."""
+    names = batch.get("unverified_sources")
+    return (batch["state"] in {"source_read_pending", "mosaic_pending"}
+            and bool(names) and set(names) <= batch["expected"].keys())
 
-    deferred = []
+
+def batch_attempts(batches: list[dict], retry_groups=False, *, before_retries=None) -> Iterator[tuple[int, dict, bool]]:
+    """Keep normal batch order. Retry each deferred window at most once per invocation."""
     for number, batch in enumerate(batches, 1):
         yield number, batch, False
-        if eligible(batch):
-            deferred.append((number, batch))
-    for number, batch in deferred:
-        if eligible(batch):
+    # A publisher can report a hold while the next batch is processing. Finish
+    # that writer before scanning the live plan, including the final window.
+    if before_retries is not None and not before_retries():
+        return
+    for number, batch in enumerate(batches, 1):
+        if ((batch["state"] == "download_pending" and not batch.get("nasa_retry"))
+                or (retry_groups and held_group_due(batch))):
             yield number, batch, True
 
 

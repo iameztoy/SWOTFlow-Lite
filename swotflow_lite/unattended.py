@@ -98,6 +98,11 @@ class RecoveryQueue:
         heappush(self.timers, (deadline, self.number, attempt))
         return f"NASA retry {attempt} due {local_time(when)}. Other complete groups can continue."
 
+    def can_start_early_download(self):
+        """A new speculative transfer must not continually displace a due retry."""
+        now = time.monotonic()
+        return self.service_pause <= now and (not self.timers or self.timers[0][0] > now)
+
     def _poll(self):
         if time.monotonic() < self.next_poll:
             return
@@ -138,10 +143,33 @@ class RecoveryQueue:
         write_json(path, self.plan)
         return ready
 
-    def attempts(self, before_wait=None, can_interrupt=None):
-        from swotflow_lite.download_recovery import batch_attempts
+    def attempts(self, before_wait=None, can_interrupt=None, *, before_idle=None):
+        from swotflow_lite.download_recovery import batch_attempts, held_group_due
         batches = self.plan["batches"]
-        ordinary = batch_attempts(batches, self.project.config["lite"].get("retry_groups", False))
+        retry_groups = self.project.config["lite"].get("retry_groups", False)
+        retried = set()
+
+        def finish_pass():
+            if self.stop.is_set() or finishing_batch(self.stop):
+                return False
+            if before_wait is not None and not before_wait():
+                raise RuntimeError("Cloud handoff requires review. Outstanding work is saved for Resume.")
+            return True
+
+        def finish_windows():
+            # A persistent 502 can keep this queue alive for days. Give earlier
+            # Cloud failures one chance before the long wait, once per run.
+            if not retry_groups and not (self.timers and before_idle):
+                return True
+            if not finish_pass():
+                return False
+            if self.timers and before_idle is not None and not before_idle():
+                if self.stop.is_set() or finishing_batch(self.stop):
+                    return False
+                raise RuntimeError("Cloud retry requires review. Outstanding work is saved for Resume.")
+            return True
+
+        ordinary = batch_attempts(batches, retry_groups, before_retries=finish_windows)
         # An explicit Resume always rechecks the saved work immediately. The old
         # run's timer is diagnostic only and never authorizes an unattended start.
         end_schedules(self.plan)
@@ -178,7 +206,12 @@ class RecoveryQueue:
                 self.progress(f"Retrying NASA · {batch['tile']} {batch['start']} · attempt {round_number}.")
                 work = self.number, batch, True
             else:
-                self.number, batch, _ = upcoming
+                self.number, batch, catch_up = upcoming
+                if catch_up and held_group_due(batch):
+                    if self.number in retried:
+                        upcoming = next(ordinary, None)
+                        continue
+                    retried.add(self.number)
                 work = upcoming
                 round_number = self.consecutive_empty
             # After an empty window, probe even the next independent window
@@ -190,6 +223,15 @@ class RecoveryQueue:
                 retry_probe.reset(token)
             if not timed:
                 upcoming = next(ordinary, None)
+            elif (retry_groups and (not upcoming or upcoming[2]) and self.number not in retried
+                  and not batch.get("nasa_retry")):
+                # The last NASA retry can produce the first local failure *after*
+                # the ordinary pass. Recheck that window once, without a new scan.
+                if not finish_pass():
+                    return
+                if held_group_due(batch):
+                    retried.add(self.number)
+                    yield self.number, batch, True
             previous_retry = bool(timed)
             if not batch.get("nasa_retry"):
                 self.consecutive_empty = 0
