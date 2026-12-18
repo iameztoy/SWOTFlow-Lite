@@ -33,11 +33,22 @@ def exercise():
     assert "v" + __version__ == os.environ["BEFORE"]
     t = PartialBatchTests()
     t.write_source = create
-    t.setUp()
+    if "CI_LITE_PROJECT" in os.environ:
+        # A new empty directory on the hosted runner, outside the two app trees.
+        data_root = Path(os.environ["CI_LITE_PROJECT"])
+        assert os.environ.get("GITHUB_ACTIONS") == "true" and not any(data_root.iterdir())
+        assert data_root == data_root.resolve()
+        create_project = project.create
+        with mock.patch.object(project, "create", side_effect=lambda _, title: create_project(data_root, title)):
+            t.setUp()
+    else:
+        t.setUp()
     try:
         # Keep the original application, updated application and project separate.
-        folder = t.project.root.parent
+        folder = t.orig.parent
+        os.environ["TEST_FIXTURES"] = str(folder)
         os.environ["TEST_PROJECT"] = str(t.project.root)
+        print("Saved project location", t.project.root, "resolved", t.project.root.resolve(), flush=True)
         t.config["gdal"]["python"] = python
         t.config["lite"].update(mode="automatic", prepare_one_ahead=True, unattended_recovery=True,
                                 retry_groups=True, cleanup_mosaics=True)
@@ -149,7 +160,7 @@ def add_driver():
     from swotflow_lite import app, statistics
 
     root = Path(os.environ["TEST_PROJECT"])
-    folder = root.parent
+    folder = Path(os.environ["TEST_FIXTURES"])
     plan_path = root / "00_logs/lite_plan.json"
     old = __version__ != TARGET
     cloud, fetched = simulate_services(folder, old)
@@ -178,6 +189,7 @@ def add_driver():
         if not old:
             assert plan_path.read_bytes() == (folder / "paused.json").read_bytes()
         ui.open()
+        assert not errors and ui.project is not None, errors
         assert ui.project.root == root
         assert ui.mode.get() == "automatic" and ui.unattended_recovery.get()
         assert ui.retry_groups.get() and ui.mosaic_cleanup.get()
