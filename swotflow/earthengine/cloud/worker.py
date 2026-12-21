@@ -14,7 +14,10 @@ from swotflow.earthengine.cloud.manifest import ORBIT_PROPERTIES, build_manifest
 from swotflow.earthengine.cloud.secrets import SessionSecrets
 from swotflow.earthengine.cloud.transport import (
     GoogleTransport, CloudHTTPError, CloudServiceError, TransferInterrupted,
+    GoogleReconnectStopped, requested_delay, service_read, temporary_google_error, wait_for_service,
 )
+from swotflow.earthengine.cloud.reconnect import current_reconnect, monitoring_time
+from swotflow.project.contention import DatabaseWaitStopped
 from swotflow.verification.pipeline import (
     MosaicProofError, VerificationStore, check_mosaic_proof, ingestion_properties, digest, utc_now,
 )
@@ -62,6 +65,9 @@ class CloudUploader(EarthEngineUIUploader):
         self.lite_batch_id = self.config.lite_batch_id
         self.exclusive_retry_asset = ""
         self.local_mosaic_errors: dict[Path, str] = {}
+        self._unreachable = set()
+        self._offline_round = 0
+        self._retry_after = 0
 
     @property
     def continue_transfers(self):
@@ -90,7 +96,7 @@ class CloudUploader(EarthEngineUIUploader):
             self.transport = GoogleTransport(self.cloud)
         self.ee_client = self.transport.ee
         if not self.connection_checked:
-            target = self.transport.asset(self.config.destination_parent)
+            target = service_read("EE collection", lambda: self.transport.asset(self.config.destination_parent))
             if not target or target.get("type") != "IMAGE_COLLECTION":
                 raise ValueError("Cloud Upload destination must be an existing writable EE ImageCollection. Create/select it first.")
             self.connection_checked = True
@@ -193,6 +199,8 @@ class CloudUploader(EarthEngineUIUploader):
                           processing_level=row.get("processing_level", ""), ingestion_revision=row["receipt"])
 
     def save(self, row):
+        if row["state"] in {"INGESTING", "VERIFIED", "BLOCKED", "FAILED"}:
+            row.pop("network_retry", None)
         if row["state"] == "BLOCKED":
             # Do not let the shared inventory binder approve a revision rejected
             # by stricter Cloud time/band/metadata checks on a later sync.
@@ -369,6 +377,8 @@ class CloudUploader(EarthEngineUIUploader):
     def reconcile(self, *, selected_rows=None, strict=False):
         """Read current assets/operations, including rows whose local TIFF was cleaned."""
         self.connect()
+        self._unreachable.clear()
+        self._retry_after = 0
         rows = self.rows(pending_only=self._initial_reconcile_done) if selected_rows is None else selected_rows
         for row in rows:
             if row["asset_id"] in getattr(self, "_transfers_in_flight", set()):
@@ -409,17 +419,36 @@ class CloudUploader(EarthEngineUIUploader):
                     self.save(row)
                     self.cleanup(row)
                     self._terminal_reviewed.add(row["asset_id"])
+            except (GoogleReconnectStopped, DatabaseWaitStopped):
+                raise
             except ValueError as exc:
                 row.update(state="BLOCKED", error=str(exc)); self.save(row)
             except Exception as exc:
                 # Read failure is not proof of missing data or of task failure.
+                if row.get("operation") and row["state"] == "INGESTING" and temporary_google_error(exc):
+                    self._unreachable.add(row["asset_id"])
+                    self._retry_after = max(self._retry_after, requested_delay(exc))
                 if strict:
                     raise RuntimeError("Could not check the saved upload for " + row["asset_id"] +
                                        ". Retry the imported project sync.") from exc
                 self.logger.warning("Cloud reconciliation deferred for %s (%s).", row["asset_id"], type(exc).__name__)
+        if not self._unreachable:
+            self._offline_round = 0
         if selected_rows is None:
             self._initial_reconcile_done = True
             self.retry_verified_cleanup()
+
+    def wait_if_offline(self, rows):
+        """Wait only when no other work fits and every pollable task was unreachable."""
+        if not self._unreachable:
+            return False
+        controller = current_reconnect()
+        operations = {r["asset_id"] for r in rows if r["state"] == "INGESTING" and r.get("operation")}
+        if not controller or not controller.extended or not operations or not operations <= self._unreachable:
+            return False
+        self._offline_round += 1
+        wait_for_service(controller, "EE task verification", self._offline_round, self._retry_after)
+        return True
 
     def retry_verified_cleanup(self, *, finish=False):
         """Retry only this worker's failed staging deletes, with bounded backoff."""
@@ -449,6 +478,8 @@ class CloudUploader(EarthEngineUIUploader):
             row.update(deleted_at=utc(), cleanup_error="")
             self.save(row)
             self._cleanup_retries.pop(row["asset_id"], None)
+        except (DatabaseWaitStopped, GoogleReconnectStopped):
+            raise
         except Exception as exc:
             # Cloud cleanup failure must not turn verified ingestion into a failed upload.
             row["cleanup_error"] = f"Staging cleanup deferred ({type(exc).__name__}); check permissions/retention and retry sync."
@@ -615,7 +646,7 @@ class CloudUploader(EarthEngineUIUploader):
         if not self.assume_yes and self.config.execution.require_confirmation:
             if input(f"Upload {len(items)} mosaic(s) through paid Cloud Storage? Type yes: ").strip().lower() != "yes":
                 return 0
-        deadline = time.monotonic() + self.config.execution.wait_timeout_minutes * 60
+        deadline = monitoring_time() + self.config.execution.wait_timeout_minutes * 60
         if self.cloud.concurrent_uploads > 1 or self.ready_stream is not None or self.continue_transfers:
             from swotflow.earthengine.cloud.parallel import run_parallel
             if self.continue_transfers and self.lite_batch_id:
@@ -627,7 +658,7 @@ class CloudUploader(EarthEngineUIUploader):
         remaining = list(items)
         max_tasks = self.config.upload.max_active_ingestions or 2
         while True:
-            if time.monotonic() >= deadline:
+            if monitoring_time() >= deadline:
                 self.logger.warning("Cloud monitoring deadline reached; queue saved for Resume.")
                 break
             self.reconcile()
@@ -654,6 +685,8 @@ class CloudUploader(EarthEngineUIUploader):
                 try:
                     self.logger.info("Cloud %s: %s", row["state"].lower(), row["asset_id"])
                     self.advance(row)
+                except (DatabaseWaitStopped, GoogleReconnectStopped):
+                    raise
                 except ValueError as exc:
                     row.update(state="BLOCKED", error=str(exc)); self.save(row)
                     if self.config.upload.fail_fast:
@@ -674,9 +707,11 @@ class CloudUploader(EarthEngineUIUploader):
                     (self.config.upload.completion_mode == "submit_and_continue" and all(r["state"] == "INGESTING" for r in unresolved))):
                 break
             monitorable = any(r["state"] == "INGESTING" and r.get("operation") for r in rows)
-            if not active or (not ready and not monitorable) or time.monotonic() >= deadline:
+            if not active or (not ready and not monitorable) or monitoring_time() >= deadline:
                 self.logger.warning("Cloud queue retained for Resume; pending tasks are not resubmitted or cleaned.")
                 break
+            if self.wait_if_offline(rows):
+                continue
             time.sleep(self.config.execution.task_poll_seconds)
         return self.finish_queue(remaining)
 

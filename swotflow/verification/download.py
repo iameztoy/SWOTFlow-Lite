@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from swotflow.project.contention import connect
 
 
 def assert_project_not_reset(logs: Path) -> None:
@@ -58,7 +59,7 @@ def verified_file(path: Path, granule: Any, logs: Path) -> bool:
     key = json.dumps([str(path.resolve()), granule.file_name, stat.st_size,
                       stat.st_mtime_ns, stat.st_ctime_ns, size, algorithm, expected])
     logs.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(logs / "download_verification.sqlite3", timeout=30)) as db, db:
+    with closing(connect(logs / "download_verification.sqlite3")) as db:
         db.execute("CREATE TABLE IF NOT EXISTS checks (id INTEGER PRIMARY KEY, file_state TEXT, utc TEXT, "
                    "filename TEXT, actual_hash TEXT, valid INTEGER)")
         db.execute("CREATE INDEX IF NOT EXISTS checks_filename_id ON checks(filename,id)")
@@ -73,6 +74,8 @@ def verified_file(path: Path, granule: Any, logs: Path) -> bool:
                 raise ValueError(f"File changed during verification: {path.name}")
             actual = digest.hexdigest()
         valid = stat.st_size == size and actual == expected
+        db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT INTO checks(file_state,utc,filename,actual_hash,valid) VALUES (?,?,?,?,?)", (key, datetime.now(timezone.utc).isoformat(),
                    granule.file_name, actual, int(valid)))
+        db.commit()
     return valid

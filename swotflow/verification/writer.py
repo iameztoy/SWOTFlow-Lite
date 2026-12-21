@@ -15,6 +15,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
+from swotflow.earthengine.cloud.reconnect import current_reconnect
+from swotflow.project.contention import wait
+
 WRITER_WAIT_SECONDS = 300.0
 WRITER_POLL_SECONDS = 0.05
 WRITER_NOTICE_SECONDS = 30.0
@@ -47,7 +50,7 @@ def _unlock(handle: BinaryIO) -> None:
 def verification_writer(database: Path) -> Iterator[None]:
     """Admit one verification writer before it opens a SQLite transaction.
 
-    Wait only for OS-lock contention, for a bounded five minutes by default.
+    Wait only for OS-lock contention. Automatic runs can wait until Stop.
     Permissions, filesystem and other lock failures propagate immediately.
     Timeout retains SQLite's existing lock-error classification, so failed
     receipts stay incomplete and the narrow mosaic Resume recovery still applies.
@@ -61,6 +64,8 @@ def verification_writer(database: Path) -> Iterator[None]:
         started = time.monotonic()
         deadline = started + WRITER_WAIT_SECONDS
         next_notice = started + WRITER_NOTICE_SECONDS
+        controller = current_reconnect()
+        attempt = 0
         while True:
             try:
                 _lock(handle)
@@ -69,6 +74,10 @@ def verification_writer(database: Path) -> Iterator[None]:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                     raise
                 now = time.monotonic()
+                if controller and now >= next_notice:
+                    wait(controller, database.name, "verification writer", attempt)
+                    attempt += 1
+                    continue
                 if now >= deadline:
                     _LOG.error("Verification writer remained busy for %.1f seconds; "
                                "no success receipt was written. Resume retains the affected files.", now - started)

@@ -8,10 +8,13 @@ from queue import SimpleQueue, Empty
 import time
 
 from swotflow.earthengine.cloud.journal import utc
+from swotflow.earthengine.cloud.reconnect import monitoring_time
+from swotflow.project.contention import DatabaseWaitStopped
 from swotflow.verification.pipeline import MosaicProofError
 from swotflow.earthengine.cloud.recovery import deferred_submission, saved_submission, staged_without_submission
 from swotflow.earthengine.cloud.transport import (
     AssetLookupInterrupted, CloudHTTPError, CloudServiceError, transient_transfer_error,
+    GoogleReconnectStopped, temporary_google_error,
 )
 
 
@@ -53,6 +56,11 @@ def run_parallel(worker, items, deadline):
 
     def failure(row, phase, exc):
         nonlocal halted
+        if isinstance(exc, (DatabaseWaitStopped, GoogleReconnectStopped)):
+            raise exc
+        row.pop("network_retry", None)
+        if temporary_google_error(exc):
+            row["network_retry"] = True
         key = (row["asset_id"], phase)
         stage = ("EE asset lookup" if isinstance(exc, AssetLookupInterrupted) else
                  "Cloud transfer" if phase == "transfer" else
@@ -131,7 +139,7 @@ def run_parallel(worker, items, deadline):
     with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="swot-cloud-transfer") as pool:
         while True:
             now = time.monotonic()
-            if now >= deadline and not halted:
+            if monitoring_time() >= deadline and not halted:
                 worker.logger.warning("Cloud deadline reached; finishing active transfers and saving pending work.")
                 halted = True
             if stream is not None and stream.cancelled:
@@ -305,6 +313,9 @@ def run_parallel(worker, items, deadline):
                         remaining.clear()
                 worker.logger.warning("Cloud queue/cap requires review; pending or failed copies retained for Resume.")
                 break
+            if closed and monitorable and not retryable and worker.wait_if_offline(pending):
+                next_poll = 0
+                continue
             time.sleep(min(poll, 1))
     if stream_error is not None:
         raise stream_error

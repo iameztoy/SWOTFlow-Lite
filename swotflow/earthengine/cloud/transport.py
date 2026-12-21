@@ -63,6 +63,63 @@ def _lookup_status(error):
     return None
 
 
+def temporary_google_error(error):
+    """Only explicit transient failures qualify for unattended, long waits."""
+    if isinstance(error, (GoogleReconnectStopped, requests.exceptions.SSLError)):
+        return False
+    if isinstance(error, requests.exceptions.ProxyError) and re.search(r"\b(?:403|407)\b", str(error)):
+        return False
+    status = getattr(error, "status", None) or _lookup_status(error)
+    if status is not None:
+        return status in TEMPORARY_GOOGLE_STATUS or (status == 403 and bool(re.search(
+            r"\b(?:userRateLimitExceeded|rateLimitExceeded|rate limit exceeded)\b", str(error), re.I)))
+    if isinstance(error, (CloudServiceError, AssetLookupInterrupted)):
+        return False
+    return isinstance(error, (TransferInterrupted, requests.Timeout, requests.ConnectionError,
+                              requests.exceptions.ChunkedEncodingError, ConnectionError, TimeoutError))
+
+
+def requested_delay(error):
+    for _ in range(5):
+        if error is None:
+            break
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", None) or getattr(error, "resp", None)
+        if hasattr(headers, "get") and (value := headers.get("Retry-After") or headers.get("retry-after")):
+            try:
+                return Retry().parse_retry_after(value)
+            except (InvalidHeader, ValueError, TypeError):
+                pass
+        error = error.__cause__ or error.__context__
+    return 0
+
+
+def wait_for_service(controller, label, attempt, retry_after=0):
+    from swotflow_lite.unattended import delay_for, local_time
+    seconds = delay_for(attempt, retry_after)
+    controller.report(f"Waiting for Google · {label} · retry {attempt} at {local_time(time.time()+seconds)}.")
+    if controller.pause(seconds):
+        raise GoogleReconnectStopped("Google reconnect stopped. Resume keeps the saved queue.")
+
+
+def service_read(label, read):
+    """Retry a required, side-effect-free read. Never wrap a submit, transfer or delete."""
+    attempt = 0
+    while True:
+        try:
+            value = read()
+        except Exception as error:
+            controller = current_reconnect()
+            if not controller or not controller.extended or not temporary_google_error(error):
+                raise
+            attempt += 1
+            wait_for_service(controller, label, attempt, requested_delay(error))
+        else:
+            if attempt:
+                controller.report(f"Google connection restored · {label}. Continuing the saved run.")
+            return value
+
+
 class EarthEngineSession(requests.Session):
     """Bound discovery, OAuth refresh and EE reads, using the usual Requests proxy/TLS settings."""
 
@@ -111,7 +168,7 @@ class EarthEngineSession(requests.Session):
             if reconnect.wait(0):
                 raise GoogleReconnectStopped("Google reconnect stopped. The saved queue can resume.")
             reconnect.report(f"Waiting for Google. Automatically retrying the saved sign-in or Earth Engine connection in {seconds:g} seconds.")
-            if reconnect.wait(seconds):
+            if reconnect.pause(seconds):
                 raise GoogleReconnectStopped("Google reconnect stopped. The saved queue can resume.")
             waited = True
             delay = min(delay * 2, RECONNECT_MAX_SECONDS)
@@ -208,7 +265,7 @@ class GoogleTransport:
                 response = self.http.request(method, url, timeout=(30, 180), allow_redirects=False, **kwargs)
             except requests.RequestException as exc:
                 # Requests exceptions can include bearer URLs. Never log the exception.
-                if reconnect and (isinstance(exc, requests.exceptions.SSLError) or
+                if isinstance(exc, requests.exceptions.SSLError) or (
                         isinstance(exc, requests.exceptions.ProxyError) and re.search(r"\b(?:403|407)\b", str(exc))):
                     raise CloudServiceError(f"{action}: Check the proxy and trusted certificates.") from None
                 if not reconnect or not isinstance(exc, (requests.Timeout, requests.ConnectionError,
@@ -224,7 +281,7 @@ class GoogleTransport:
                 response.close()
             seconds = max(delay, retry_after)
             reconnect.report(f"{action}: temporary Cloud interruption. Retrying in {seconds:g} seconds.")
-            if reconnect.wait(seconds):
+            if reconnect.pause(seconds):
                 raise GoogleReconnectStopped("Cloud check stopped. The saved queue can resume.")
             delay = min(delay * 2, RECONNECT_MAX_SECONDS)
 
@@ -345,6 +402,8 @@ class GoogleTransport:
             blob.upload_from_filename(str(path), content_type="image/tiff", if_generation_match=0,
                                       checksum=None, timeout=(30, 180), retry=None)
         except (GoogleAPIError, GoogleAuthError, requests.RequestException) as exc:
+            if isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError)) and not temporary_google_error(exc):
+                raise CloudServiceError("Upload mosaic: check the proxy and trusted certificates.") from None
             code = getattr(exc, "code", None)
             if isinstance(code, int):
                 raise CloudHTTPError("Upload mosaic", code) from None

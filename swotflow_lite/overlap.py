@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from swotflow.project.lock import automation_lock, upload_lock
+from swotflow.earthengine.cloud.reconnect import monitoring_time
 from swotflow_lite.project import write_json
 
 ACTIVE = {"PREPARED", "TRANSFERRING", "STAGED", "SUBMITTING", "INGESTING"}
@@ -167,7 +168,7 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
                   on_verified=None, storage_batch=None, on_storage_slot=None) -> bool:
     """Wait interruptibly at the bound or at run end; timeout never means completion."""
     execution = project.config.get("execution", {})
-    deadline = time.monotonic() + max(1, float(execution.get("wait_timeout_minutes", 720))) * 60
+    deadline = monitoring_time() + max(1, float(execution.get("wait_timeout_minutes", 720))) * 60
     interval = max(5, float(execution.get("task_poll_seconds", 20)))
     limit = int(project.config["lite"].get("max_pending_batches", 2))
     announced = False
@@ -215,12 +216,14 @@ def wait_for_room(project: object, plan: dict, stop, progress, *, current: str =
             progress(detail); announced = True
         plan["pipeline"].update(state="waiting_for_ee", detail=detail)
         write_json(project.root/"00_logs/lite_plan.json", plan)
-        if time.monotonic() >= deadline:
+        if "worker" in context and context["worker"].wait_if_offline(operations) is True:
+            continue
+        if monitoring_time() >= deadline:
             plan["pipeline"].update(state="verification_pending", detail="EE monitoring deadline reached. Resume polls saved operations before any retry.")
             write_json(project.root/"00_logs/lite_plan.json", plan)
             progress(plan["pipeline"]["detail"])
             return False
-        stop.wait(min(interval, max(0, deadline-time.monotonic())))
+        stop.wait(min(interval, max(0, deadline-monitoring_time())))
     plan.setdefault("pipeline", {}).update(state="paused", detail="Stopped between stages; recorded EE tasks may continue remotely.")
     write_json(project.root/"00_logs/lite_plan.json", plan)
     return False

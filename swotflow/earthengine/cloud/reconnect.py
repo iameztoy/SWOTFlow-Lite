@@ -1,28 +1,47 @@
 """Pass the automatic run's Stop signal to Google connection retries."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 from typing import Callable
 
 
-@dataclass(frozen=True)
+@dataclass
 class Reconnect:
     wait: Callable[[float], bool]  # True when the operator stops the run.
     report: Callable[[str], None]
+    extended: bool = False
+    _paused: float = 0
+    _last_end: float = 0
+    _lock: Lock = field(default_factory=Lock)
+
+    def pause(self, seconds: float) -> bool:
+        """Exclude overlapping outage waits only once from monitoring budgets."""
+        started = time.monotonic()
+        try:
+            return self.wait(seconds)
+        finally:
+            with self._lock:
+                end = time.monotonic()
+                self._paused += max(0, end - max(started, self._last_end))
+                self._last_end = end
+
+    def clock(self):
+        return time.monotonic() - self._paused
 
 
 _automatic = ContextVar("swotflow_google_reconnect", default=None)
 _child_permit = "SWOTFLOW_LITE_GOOGLE_RETRY_PERMIT"
+_child_extended = "SWOTFLOW_LITE_EXTENDED_RECOVERY"
 
 
 @contextmanager
-def automatic_reconnect(stop: Event | None, report: Callable[[str], None]):
-    token = _automatic.set(Reconnect(stop.wait, report) if stop is not None else None)
+def automatic_reconnect(stop: Event | None, report: Callable[[str], None], *, extended=False):
+    token = _automatic.set(Reconnect(stop.wait, report, extended) if stop is not None else None)
     try:
         yield
     finally:
@@ -50,7 +69,16 @@ def current_reconnect() -> Reconnect | None:
             time.sleep(min(remaining, 1))
         return True
 
-    return Reconnect(wait, lambda message: print(message, flush=True))
+    child = Reconnect(wait, lambda message: print(message, flush=True),
+                      os.environ.get(_child_extended) == "1")
+    _automatic.set(child)
+    return child
+
+
+def monitoring_time():
+    """Monotonic time, excluding retry sleeps during automatic processing."""
+    controller = current_reconnect()
+    return controller.clock() if controller else time.monotonic()
 
 
 @contextmanager
@@ -72,7 +100,7 @@ def child_reconnect_environment(stage: str):
         monitor = Thread(target=relay_stop, name="lite-cloud-stop", daemon=True)
         monitor.start()
         try:
-            yield {_child_permit: f"{os.getpid()}|{permit.name}"}
+            yield {_child_permit: f"{os.getpid()}|{permit.name}", _child_extended: str(int(local.extended))}
         finally:
             finished.set()
             monitor.join()

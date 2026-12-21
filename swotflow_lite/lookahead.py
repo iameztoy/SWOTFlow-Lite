@@ -114,14 +114,31 @@ def _retry_batch(project, plan, batch, files, progress):
 
 
 def retry_deferred_transfers(project, plan, stop, progress):
-    """One bounded catch-up after independent work; reuse the exact TIFF and session."""
+    """Run normal catch-up first. Only the final idle pass can extend network retries."""
+    from swotflow.earthengine.cloud.reconnect import current_reconnect
+    from swotflow.earthengine.cloud.transport import wait_for_service
     pending = _deferred_batches(project, plan, runner.cloud_rows(project))
-    for batch in plan["batches"]:
-        receipts = pending.get(batch["id"])
-        if not receipts:
-            continue
-        if stop.is_set() or finishing_batch(stop) or not _retry_batch(project, plan, batch, _reserved_files(receipts), progress):
-            return False
+    controller = current_reconnect()
+    attempt = 0
+    while pending:
+        for batch in plan["batches"]:
+            receipts = pending.get(batch["id"])
+            if not receipts:
+                continue
+            if stop.is_set() or finishing_batch(stop) or not _retry_batch(project, plan, batch, _reserved_files(receipts), progress):
+                return False
+        if not controller or not controller.extended or any(b.get("nasa_retry") for b in plan["batches"]):
+            break
+        # A previous publisher may have settled this row, including a lost EE
+        # reply. Re-read the journal and recheck whole groups before every pass.
+        latest = runner.cloud_rows(project)
+        transient = [r for r in latest if r.get("network_retry") and not r.get("local_proof_hold")
+                     and r["state"] in {"TRANSFER_RETRY", "SUBMITTING"}]
+        pending = _deferred_batches(project, plan, transient) if transient else {}
+        if not pending or stop.is_set() or finishing_batch(stop):
+            break
+        attempt += 1
+        wait_for_service(controller, "retained Cloud transfers", attempt)
     return True
 
 

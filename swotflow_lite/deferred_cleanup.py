@@ -1,5 +1,6 @@
 """Finish one verified zone batch's scoped raw and extracted cleanup during the next."""
 from pathlib import Path
+from contextvars import copy_context
 import sqlite3
 from threading import Event
 
@@ -83,7 +84,7 @@ class BatchCleanup:
         released = Event()
         early.cleanup_done = released
         self.owner = batch
-        self.future = self.pool.submit(self._finish, batch, released)
+        self.future = self.pool.submit(copy_context().run, self._finish, batch, released)
         self.progress(f"{batch['tile']} {batch['start']}: verified cleanup can run alongside the next zone batch.")
 
     def _record(self, batch, result):

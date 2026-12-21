@@ -1,0 +1,95 @@
+name: Windows release and resume
+on:
+  push:
+    branches: ['br/recover-automatic-handoffs']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }} / ${{ matrix.before }} to candidate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            python: '3.11'
+            before: v0.23.4
+          - os: windows-2025
+            python: '3.12'
+            before: v0.23.4
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      BEFORE: ${{ matrix.before }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - name: Set up original Windows installation and exact release
+        id: setup
+        run: |
+          if ((git rev-parse v0.23.4) -ne 'a84d486d4e1ceaafdebe48610185f326a4aaf7ca') { throw 'Unexpected original release tag' }
+          $original = Join-Path $env:RUNNER_TEMP 'Lite before update'
+          $target = Join-Path $env:RUNNER_TEMP 'Lite release'
+          foreach ($tag in @($env:BEFORE, 'HEAD')) {
+            $folder = if ($tag -eq $env:BEFORE) { $original } else { $target }
+            git archive --format=zip -o "$env:RUNNER_TEMP\$tag.zip" $tag
+            python -I -m zipfile -e "$env:RUNNER_TEMP\$tag.zip" $folder
+            if ($LASTEXITCODE) { throw 'Unable to extract release' }
+          }
+          & "$original\Setup_SWOTFlow_Lite.ps1" -PythonPath (Get-Command python.exe).Source
+          # Keep Windows' RUNNER~1 short alias out of the stored project paths.
+          $scratch = Join-Path $env:RUNNER_TEMP 'LiteTestData'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $scratch = python -c "import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())" $scratch
+          "TMPDIR=$scratch" >> $env:GITHUB_ENV
+          "TEMP=$scratch" >> $env:GITHUB_ENV
+          "TMP=$scratch" >> $env:GITHUB_ENV
+          "ORIGINAL=$original" >> $env:GITHUB_ENV
+          "TARGET=$target" >> $env:GITHUB_ENV
+          "APP_PYTHON=$original\.venv\Scripts\python.exe" >> $env:GITHUB_ENV
+      - name: Lock recovery, service interruptions and pending work
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          Set-Location $env:TARGET
+          & $env:APP_PYTHON -B -m tests.run_suite tests.test_automatic_recovery tests.test_verification_database_contention tests.test_verification_writer_queue tests.test_unattended_google_reconnect tests.test_lite_storage_recovery tests.test_lite_streaming tests.test_lite_overlap tests.test_lite_lookahead tests.test_cloud_parallel tests.test_cloud_upload tests.test_lite_v021
+      - name: Native GUI, updater, PowerShell, file locks, DPAPI and background processes
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          Set-Location $env:TARGET
+          & $env:APP_PYTHON -B -m tests.run_suite tests.test_lite_app tests.test_lite_app_updates tests.test_lite_setup tests.test_checkpoint_saves tests.test_background_workers tests.test_lite_earthdata
+      - name: Install separate GDAL and netCDF worker
+        id: gdal
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        run: |
+          $prefix = Join-Path $env:TARGET '.conda\swot_gdal'
+          & "$env:CONDA\Scripts\conda.exe" create -y -q --prefix $prefix --override-channels -c conda-forge python=3.11 gdal=3.13 libgdal-netcdf=3.13 numpy pyyaml tqdm requests
+          if ($LASTEXITCODE) { throw 'GDAL setup failed' }
+          "GDAL_PYTHON=$prefix\python.exe" >> $env:GITHUB_ENV
+          Set-Location $env:TARGET
+          & $env:APP_PYTHON -B -c "from swotflow.core.gdal import check_gdal_runtime, DEFAULT_GDAL_PYTHON; check=check_gdal_runtime(DEFAULT_GDAL_PYTHON.resolve()); print(check); assert check.ok"
+      - name: Stop during an outage, install the candidate via the updater, restart and resume the same project
+        timeout-minutes: 7
+        if: always() && steps.gdal.outcome == 'success' && !cancelled()
+        run: |
+          $env:CI_LITE_PROJECT = 'D:\SWOT_HR100'
+          New-Item -ItemType Directory -Path $env:CI_LITE_PROJECT -ErrorAction Stop | Out-Null
+          Set-Location $env:ORIGINAL
+          & $env:APP_PYTHON -B "$env:GITHUB_WORKSPACE\tools\windows_upgrade.py"
+          if ($LASTEXITCODE) { throw 'Upgrade or recovery failed' }
+          if ((& $env:APP_PYTHON -B -m swotflow_lite --version) -ne '0.24.0') { throw 'Launcher did not persist the update' }
+      - name: Real raster work, interrupted cleanup and recovery
+        if: always() && steps.gdal.outcome == 'success' && !cancelled()
+        run: |
+          Set-Location $env:TARGET
+          $env:SWOTFLOW_TEST_APP_PYTHON = $env:APP_PYTHON
+          & "$env:CONDA\Scripts\conda.exe" run --prefix (Split-Path $env:GDAL_PYTHON) --no-capture-output python -B -m tests.run_suite tests.test_lite_partial_batch tests.test_lite_grouped_rasters tests.test_lite_v021.RecoveryTests.test_return_of_service_completes_only_held_group_and_resume_is_idle tests.test_lite_cleanup_preparation.TwoBatchTests.test_verified_next_mosaic_reaches_publisher_while_previous_cleanup_owns_its_files tests.test_source_pixel_verification.SourceReplayTests.test_verified_pipeline_and_oracle_detects_injected_shift

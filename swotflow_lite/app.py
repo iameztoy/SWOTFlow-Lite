@@ -226,7 +226,7 @@ class LiteApp:
             row=10, column=0, sticky="w")
         self.unattended_recovery = tk.BooleanVar(value=False)
         ttk.Checkbutton(route, variable=self.unattended_recovery,
-            text="Unattended recovery · retry temporary NASA outages while the app stays open").grid(
+            text="Unattended recovery · retry temporary NASA and Google outages while the app stays open").grid(
                 row=11, column=0, sticky="w", pady=(5, 0))
         ttk.Label(route, text="Retries after 1, 5, 15 and 30 minutes, then hourly. Stop ends the wait. "
                   "Access, disk or source conflicts still need review.", wraplength=735).grid(

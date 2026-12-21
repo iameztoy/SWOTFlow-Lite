@@ -273,7 +273,8 @@ def run(project: object, stop: threading.Event, progress: Callable[[str], None] 
     operation = cloud_operation(project, progress) if automatic else lite_lock(project.root)
     from swotflow.earthengine.cloud.reconnect import automatic_reconnect
     with (engine.keep_system_awake(enabled=automatic, keep_display_awake=False),
-          automatic_reconnect(stop if automatic else None, progress), operation,
+          automatic_reconnect(stop if automatic else None, progress,
+                              extended=config['lite'].get('unattended_recovery', False)), operation,
           on_run_exit(project, automatic, plan, stop, progress)):
         if automatic and config["lite"].get("prepare_one_ahead", False):
             from swotflow_lite.lookahead import run_pipeline

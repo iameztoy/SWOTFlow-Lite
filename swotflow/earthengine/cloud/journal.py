@@ -3,8 +3,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import json
-import sqlite3
 import uuid
+
+from swotflow.project.contention import connect
 
 
 def utc():
@@ -16,9 +17,10 @@ class CloudJournal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS uploads(asset TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, utc TEXT, asset TEXT, payload TEXT);""")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS uploads(asset TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, utc TEXT, asset TEXT, payload TEXT)")
             columns = {r[1] for r in db.execute("PRAGMA table_info(uploads)")}
             additions = {"collection": "TEXT", "state": "TEXT", "bucket": "TEXT", "object_name": "TEXT",
                          "size": "INTEGER", "deleted_at": "TEXT"}
@@ -35,9 +37,12 @@ class CloudJournal:
             db.execute("INSERT OR IGNORE INTO settings VALUES ('owner',?)", (uuid.uuid4().hex,))
             db.commit()
     def connection(self):
-        db = sqlite3.connect(self.path, timeout=30)
-        db.execute("PRAGMA busy_timeout=30000")
-        db.execute("PRAGMA synchronous=FULL")
+        db = connect(self.path)
+        try:
+            db.execute("PRAGMA synchronous=FULL")
+        except BaseException:
+            db.close()
+            raise
         return closing(db)
     @property
     def owner(self):
@@ -64,6 +69,7 @@ class CloudJournal:
         if "upload_id=" in payload or "session_uri" in row:
             raise ValueError("A resumable session URL must not enter the upload journal.")
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT INTO uploads(asset,payload,collection,state,bucket,object_name,size,deleted_at) VALUES (?,?,?,?,?,?,?,?) "
                        "ON CONFLICT(asset) DO UPDATE SET payload=excluded.payload,collection=excluded.collection,state=excluded.state,"
                        "bucket=excluded.bucket,object_name=excluded.object_name,size=excluded.size,deleted_at=excluded.deleted_at",
@@ -89,7 +95,7 @@ def read_rows(path):
     path = Path(path)
     if not path.exists():
         return []
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as db:
+    with closing(connect(path, readonly=True)) as db:
         return [json.loads(r[0]) for r in db.execute("SELECT payload FROM uploads")]
 
 

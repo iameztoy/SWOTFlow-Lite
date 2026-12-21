@@ -1,6 +1,7 @@
 """Handle an interrupted automatic run after its publisher has exited."""
 from contextlib import contextmanager
-import time
+from swotflow.earthengine.cloud.reconnect import monitoring_time
+from swotflow.project.contention import DatabaseWaitStopped
 
 from swotflow.earthengine.cloud.recovery import release_staging
 from swotflow.earthengine.cloud.transport import GoogleReconnectStopped
@@ -17,11 +18,12 @@ def on_run_exit(project, automatic, plan, stop, progress):
                   or any(b["state"] in {"attention", "paused", "storage_pause", "download_pending", "source_read_pending",
                                         "mosaic_pending", "upload_retry_pending"}
                          for b in plan["batches"]))
-    except GoogleReconnectStopped:
+    except (GoogleReconnectStopped, DatabaseWaitStopped) as error:
         if not stop.is_set():
             raise
         from swotflow_lite.project import write_json
-        detail = "Stopped while waiting for Google. Resume continues from the saved project."
+        detail = (str(error) if isinstance(error, DatabaseWaitStopped) else
+                  "Stopped while waiting for Google. Resume continues from the saved project.")
         plan.setdefault("pipeline", {}).update(state="paused", detail=detail)
         write_json(project.root / "00_logs/lite_plan.json", plan)
         progress(detail)
@@ -55,7 +57,7 @@ def settle(project, stop, progress):
                 return
             progress("Checking interrupted Cloud staging. Confirmed EE tasks can finish; Stop ends the wait.")
             worker.connect()
-            deadline = time.monotonic() + 60 * worker.config.execution.wait_timeout_minutes
+            deadline = monitoring_time() + 60 * worker.config.execution.wait_timeout_minutes
             poll = max(1, worker.config.execution.task_poll_seconds)
             while scope:
                 worker.reconcile(selected_rows=scope)
@@ -77,7 +79,7 @@ def settle(project, stop, progress):
                         row["cleanup_error"] = f"Interrupted staging recovery deferred ({type(exc).__name__})."
                         worker.save(row)
                         progress(f"{row['asset_id']}: {row['cleanup_error']}")
-                remaining = deadline - time.monotonic()
+                remaining = deadline - monitoring_time()
                 if not watching:
                     break
                 if remaining <= 0 or stop.wait(min(poll, remaining)):

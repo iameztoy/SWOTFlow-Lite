@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.3 can use their saved plans in v0.23.4. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.4 can use their saved plans in v0.24.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -18,7 +18,7 @@ The update check uses public GitHub access. It verifies the complete source arch
 
 Automatic uploads retry temporary transfers and Earth Engine asset lookups. After repeated failures, an eligible mosaic waits for a later batch and a final recovery pass. A rejected file can go straight to the queue. A staged copy counts against the Cloud cap until it is safely released. An uncertain submission keeps its original request ID. Only a confirmed asset with matching evidence counts as verified.
 
-In **Process**, enable **Unattended recovery** for extended NASA outages and **Retry held extraction and mosaic groups once after other batches** for one additional local attempt. A failed input holds the whole affected pass. When a raster worker crashes without identifying a file, unfinished work in that window waits for Resume. Other independent windows can continue.
+In **Process**, enable **Unattended recovery** for extended NASA and Google outages and **Retry held extraction and mosaic groups once after other batches** for one additional local attempt. A failed input holds the whole affected pass. When a raster worker crashes without identifying a file, unfinished work in that window waits for Resume. Other independent windows can continue.
 
 Use **Statistics → Project integrity → Recovery queue** to identify pending files. **Statistics → Uploads → Cloud transfers, ingestions and cleanup** shows the last failure stage, time, type and retry counts even after recovery. Denied access, storage limits and conflicting evidence may require action. Keep the project files and resume in the same project.
 
@@ -116,6 +116,10 @@ The original path is a reference. SWOTFlow creates fresh download, extraction, m
 Before leaving a computer running, check **Cloud → Check Cloud access** and **Process → Authenticate NASA** on that computer. If you cancelled Google sign-in, SWOTFlow keeps any previous authorization. If the check succeeds, you can resume. If access was revoked or no sign-in was saved, choose **Sign in with Google**, approve in your browser and check again. A denied bucket or collection permission needs a permissions review.
 
 In **Process**, select **Unattended recovery** (off by default), choose **Project → Save settings** and use **Start / Resume**. You can keep your existing catalogue, preparation window, batch-ahead settings and staging limit. A temporary NASA catalogue or transfer failure gets another attempt after 1, 5, 15 and 30 minutes, then hourly. Server-requested delays and work already in progress may extend the wait. During an outage, small requests for outstanding files test whether normal transfers can resume.
+
+Automatic processing waits for busy project databases. The Process panel names the database, operation and next retry. Keep one active copy of the project and leave the database and lock files in place. If the wait persists, close any external database editor. Stop after current stage ends the wait and keeps the saved work for Resume.
+
+With Unattended recovery enabled, temporary Earth Engine collection and inventory failures retry after 1, 5, 15 and 30 minutes, then hourly. The same schedule applies when all pending task checks are unreachable and when eligible network failures remain after other batches. Recorded retry waits do not count against the EE monitoring deadline. Individual files can wait while healthy groups continue. Interrupted transfers retain their staging evidence and uncertain imports retain the original request ID. Review permanent errors and source conflicts in Project integrity.
 
 Independent complete groups can proceed. Affected mosaics wait for every expected source to pass verification. **Process** shows the next check in local time. **Statistics → Project integrity** lists held inputs and the batches table shows retry times in UTC. Verified files and recorded Cloud operations keep their usual Resume and cleanup checks.
 

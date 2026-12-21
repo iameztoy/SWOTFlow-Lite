@@ -2,7 +2,7 @@
 
 Build **100 m water surface elevation mosaics** from NASA’s SWOT observations of rivers, lakes and reservoirs. Save GeoTIFFs for your GIS or publish a time series to **Google Earth Engine**.
 
-**[Download v0.23.4 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.23.4.zip)** · [Windows](#start-on-windows) · [Mac](macos/README.md) · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
+**[Download v0.24.0 (ZIP)](https://github.com/iameztoy/SWOTFlow-Lite/archive/refs/tags/v0.24.0.zip)** · [Windows](#start-on-windows) · [Mac](macos/README.md) · [User guide](docs/README.md) · [Releases](CHANGELOG.md)
 
 <p align="center">
   <img src="docs/swotflow-home.png" width="760" alt="SWOTFlow Home on Windows. A satellite scans a winding river at sunset. Open an existing project, create one or import a checkpoint.">
@@ -18,7 +18,9 @@ Choose tiles on the map and set a date range. SWOTFlow checks each input, preser
 2. Run `.\Setup_SWOTFlow_Lite.ps1` once. Open `Start_SWOTFlow_Lite.cmd` to launch the app.
 3. Choose **New project** and save your data outside the app folder. [Plan your first run](docs/lite-setup.md#project-and-plan) or [configure Earth Engine uploads](docs/cloud-upload-setup.md).
 
-## New in [v0.23.4](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.23.4) · Storage recovery
+## New in [v0.24.0](https://github.com/iameztoy/SWOTFlow-Lite/releases/tag/v0.24.0) · Unattended recovery
+
+Automatic processing waits for a busy database and reports which operation needs access. Enable [Unattended recovery](docs/lite-setup.md#unattended-recovery) for extended NASA and Google outages. Resume keeps the original plan, upload history and checks on every mosaic.
 
 When local storage gets tight, automatic runs with [verified local cleanup](docs/lite-setup.md#storage-and-cleanup) enabled can finish eligible uploads to make room. Preparation resumes as soon as the next batch fits. Repeated coverage checks reuse parsed NASA filenames while checking the latest receipts. Track held files in **Statistics → Project integrity → Recovery queue**.
 

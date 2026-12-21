@@ -6,6 +6,7 @@ downloads, project migrations, or credential persistence are performed here.
 from __future__ import annotations
 
 from swotflow.paths import module_path
+from swotflow.project.contention import connect
 
 import csv
 import gzip
@@ -80,9 +81,7 @@ class CatalogHistory:
         """Create only on explicit writes; reads never migrate project databases."""
         if write:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(self.path, timeout=30)
-        else:
-            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        db = connect(self.path, readonly=not write)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys=ON")
@@ -364,7 +363,7 @@ def read_project_snapshot(root: Path) -> dict[str, list[dict]]:
     result = {name: [] for name in datasets}
     path = Path(root) / "swotflow.sqlite3"
     if path.exists():
-        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
+        db = connect(path, readonly=True, timeout=15)
         try:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")

@@ -8,6 +8,7 @@ from __future__ import annotations
 from swotflow.paths import APP_ROOT
 from swotflow.verification.file_cache import CleanupHashCache, content_signature
 from swotflow.verification.writer import verification_writer
+from swotflow.project.contention import connect
 
 import hashlib
 import json
@@ -139,8 +140,7 @@ class VerificationStore:
         # Serialize metadata commits, not raster work. Waiting workers hold no
         # SQLite connection/transaction; readers remain independent under WAL.
         with verification_writer(self.path) if write else nullcontext():
-            db = sqlite3.connect(self.path if write else self.path.resolve().as_uri() + "?mode=ro",
-                                 uri=not write, timeout=SQLITE_TIMEOUT_SECONDS)
+            db = connect(self.path, readonly=not write, timeout=SQLITE_TIMEOUT_SECONDS)
             db.row_factory = sqlite3.Row
             try:
                 if write:
@@ -445,7 +445,7 @@ def download_proof(logs: Path, filename: str) -> dict | None:
     path = Path(logs) / "download_verification.sqlite3"
     if not path.exists():
         return None
-    db = sqlite3.connect(path, timeout=30)
+    db = connect(path)
     try:
         db.execute("CREATE INDEX IF NOT EXISTS checks_filename_id ON checks(filename,id)")
         db.commit()
@@ -461,7 +461,7 @@ def download_proofs(logs: Path) -> dict[str, dict]:
     path = Path(logs) / "download_verification.sqlite3"
     if not path.exists():
         return {}
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+    db = connect(path, readonly=True)
     try:
         proofs = {name: {"state": json.loads(state), "valid": bool(valid), "actual_hash": actual} for name, state, valid, actual in db.execute(
             "SELECT c.filename,c.file_state,c.valid,c.actual_hash FROM checks c JOIN (SELECT filename,MAX(id) id FROM checks GROUP BY filename) b ON c.id=b.id")}

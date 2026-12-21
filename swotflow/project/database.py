@@ -16,11 +16,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
+from swotflow.project.contention import connect
+
 
 DATABASE_FILE_NAME = "swotflow.sqlite3"
 SCHEMA_VERSION = 1
 _INITIALIZED_PATHS: set[Path] = set()
 _INITIALIZE_LOCK = threading.Lock()
+_WRITERS = {}
 
 DATASET_BY_FILENAME = {
     "download_preview.csv": "download_preview",
@@ -177,18 +180,22 @@ class ProjectDatabase:
         self._check_relocation_lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with _INITIALIZE_LOCK:
+            self._writer = _WRITERS.setdefault(self.path, threading.Lock())
             if self.path not in _INITIALIZED_PATHS or not self.path.exists():
                 self._initialize()
                 _INITIALIZED_PATHS.add(self.path)
 
     def connect(self) -> sqlite3.Connection:
         self._check_relocation_lock()
-        connection = sqlite3.connect(self.path, timeout=60)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA synchronous=NORMAL")
-        connection.execute("PRAGMA busy_timeout=60000")
-        return connection
+        connection = connect(self.path, timeout=60)
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
     def _check_relocation_lock(self) -> None:
         if any((self.path.parent / name).exists() for name in (
@@ -211,8 +218,8 @@ class ProjectDatabase:
 
     def _initialize(self) -> None:
         with self.session() as connection:
-            connection.executescript(
-                """
+            connection.execute("BEGIN IMMEDIATE")
+            schema = """
                 CREATE TABLE IF NOT EXISTS metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -238,7 +245,9 @@ class ProjectDatabase:
                 CREATE INDEX IF NOT EXISTS idx_records_dataset_date
                     ON records(dataset, event_date);
                 """
-            )
+            for statement in schema.split(";"):
+                if statement.strip():
+                    connection.execute(statement)
             connection.execute(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -325,6 +334,8 @@ class ProjectDatabase:
         owns_connection = connection is None
         active = connection or self.connect()
         try:
+            if not active.in_transaction:
+                active.execute("BEGIN IMMEDIATE")
             active.execute(
                 "INSERT OR REPLACE INTO metadata(key, value) VALUES(?, ?)",
                 (f"dataset_initialized:{dataset}", source or now_iso()),
@@ -388,7 +399,9 @@ class ProjectDatabase:
         """Upsert records, optionally syncing the WAL before acknowledging commit."""
         normalized_rows = [_normalize_row(row) for row in rows]
         timestamp = now_iso()
-        with self.session() as connection:
+        # Queue local writers before opening SQLite. Other processes coordinate
+        # through BEGIN IMMEDIATE. No hashing or network work inside this gate.
+        with self._writer, self.session() as connection:
             if durable:
                 # Use only for external-action checkpoints. Bulk history keeps
                 # NORMAL; this connection must flush intent before a UI click.
@@ -396,13 +409,14 @@ class ProjectDatabase:
             connection.execute("BEGIN IMMEDIATE")
             if replace_dataset:
                 connection.execute("DELETE FROM records WHERE dataset = ?", (dataset,))
+            cursor = connection.cursor()
             for index, row in enumerate(normalized_rows):
                 key = _record_key(dataset, row, index)
                 status_field = STATUS_FIELDS_BY_DATASET.get(dataset, "status")
                 status = row.get(status_field, "")
                 source_path = row.get("source_path", "") or row.get("local_file", "") or row.get("input_nc", "")
                 output_path = row.get("output_path", "") or row.get("output_file", "") or row.get("asset_id", "")
-                connection.execute(
+                cursor.execute(
                     """
                     INSERT INTO records(
                         dataset, record_key, status, utm_tile, event_date,

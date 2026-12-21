@@ -1967,8 +1967,11 @@ class EarthEngineUIUploader:
 
     def list_earth_engine_operations(self, ee: Any, *, strict: bool = False) -> Dict[str, EarthEngineOperation]:
         """Return recent ingestion operations indexed by destination asset ID."""
+        from swotflow.earthengine.cloud.transport import GoogleReconnectStopped, service_read
         try:
-            response = ee.data.listOperations()
+            response = service_read("EE task history", ee.data.listOperations)
+        except GoogleReconnectStopped:
+            raise
         except Exception as exc:  # noqa: BLE001 - inventory remains useful without operations.
             if strict:
                 raise RuntimeError("Earth Engine task history is unavailable. Retry the imported project sync.") from exc
@@ -2192,6 +2195,7 @@ class EarthEngineUIUploader:
     def _read_inventory_pages(self, ee: Any) -> list[dict]:
         """Read one pass starting from page one and reject a repeating cursor."""
         from swotflow.verification.inventory import UnstableListing
+        from swotflow.earthengine.cloud.transport import service_read
         full_assets: list[dict] = []
         seen_tokens: set[str] = set()
         params: Dict[str, str] = {
@@ -2201,10 +2205,10 @@ class EarthEngineUIUploader:
         }
         while True:
             try:
-                response = ee.data.listAssets(params)
+                response = service_read("EE inventory", lambda: ee.data.listAssets(dict(params)))
             except TypeError:
                 list_params = {key: value for key, value in params.items() if key != "parent"}
-                response = ee.data.listAssets(self.config.destination_parent, list_params)
+                response = service_read("EE inventory", lambda: ee.data.listAssets(self.config.destination_parent, list_params))
             full_assets.extend(response.get("assets", []))
             page_token = response.get("nextPageToken")
             if not page_token:
