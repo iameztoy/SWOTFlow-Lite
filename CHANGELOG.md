@@ -2,6 +2,7 @@
 
 ## 0.24.0 - 21 December 2026
 
+- After a NASA HTTP 401 reconnect, Lite verifies each replacement against NASA's checksum even when Windows reports the same size and timestamps as the rejected file. Files already verified in the batch are reused.
 - Automatic processing coordinates project writers and waits for busy SQLite databases. The Process panel identifies the database, operation and retry delay. Stop remains available.
 - **Unattended recovery** extends temporary Google and Earth Engine retries to inventory pages, task checks and eligible interrupted transfers. Independent files can proceed. Retry sleeps pause the monitoring budget.
 - Resume keeps the same project, request identifiers, checksum checks, native grids, staging limits and verification requirements. No additional pixel comparisons or data migration are needed.

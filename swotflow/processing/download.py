@@ -1167,14 +1167,16 @@ def next_incomplete_path(path: Path) -> Path:
 
 
 def move_incomplete_download(config: DownloadConfig, granule: DownloadGranule) -> Optional[Path]:
-    """Move a clearly incomplete local file aside before retrying a download."""
+    """Preserve rejected bytes and invalidate this path before a transfer or 401 retry."""
     if not granule.file_name:
         return None
     candidate = config.output_folder / granule.file_name
-    if not candidate.exists() or existing_download_path(config, granule) is not None:
-        return None
-    target = next_incomplete_path(candidate)
-    candidate.replace(target)
+    target = None
+    if candidate.exists() and existing_download_path(config, granule) is None:
+        target = next_incomplete_path(candidate)
+        candidate.replace(target)
+    # A replacement may have the same size and timestamps as the rejected file.
+    config._verification_cache.pop(str(candidate.resolve()), None)
     return target
 
 
@@ -1712,7 +1714,6 @@ def _run_download(
             break
         for granule in batch:
             move_incomplete_download(config, granule)
-            config._verification_cache.pop(str((config.output_folder / granule.file_name).resolve()), None)
         if history:
             history.transfer(preview.history_scan_id, batch, {}, "batch_started")
         if progress_callback is not None:

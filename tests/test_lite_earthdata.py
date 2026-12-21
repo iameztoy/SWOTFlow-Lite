@@ -215,6 +215,42 @@ class DownloadRecoveryTests(TestCase):
             self.assertEqual(acquire.call_count, 2)
         self.assertNotIn("token=private", config.report_csv.read_text())
 
+    def test_401_rechecks_only_replacements_even_with_identical_windows_timestamps(self):
+        from swotflow.verification import download as checks
+
+        good = self.granule()
+        repaired = self.granule(scene="002F", concept="G2")
+        corrupt = self.granule(scene="003F", concept="G3", data=b"otherbytes")
+        catalogue = FakePagedEarthaccess([good, repaired, corrupt])
+        config = replace(self.config, lite_earthdata=True)
+        old, fresh = mock.Mock(), mock.Mock()
+        def partial(files, local_path, **_):
+            (Path(local_path) / good.name).write_bytes(b"downloaded")
+            for source in (repaired, corrupt):
+                (Path(local_path) / source.name).write_bytes(b"wrongbytes")
+            raise nasa.ExpiredDownloadSession()
+        old.get.side_effect = partial
+        fresh.get.side_effect = catalogue.download  # Both replacements contain b"downloaded".
+
+        # NTFS can report matching size and timestamps across a rapid replacement.
+        original_stat, observed = Path.stat, {}
+        def same_metadata(path, *args, **kwargs):
+            current = original_stat(path, *args, **kwargs)
+            if path.name in (repaired.name, corrupt.name):
+                return observed.setdefault((path, current.st_size), current)
+            return current
+
+        with mock.patch.object(Path, "stat", same_metadata), \
+             mock.patch.object(nasa.session, "acquire", side_effect=[old, fresh]), \
+             mock.patch.object(checks, "verified_file", wraps=checks.verified_file) as verify:
+            result = download.run_download(config, catalogue)
+        self.assertEqual([g.file_name for g in result.missing_granules], [corrupt.name])
+        self.assertEqual(catalogue.download_batches, [[repaired.name, corrupt.name]])
+        self.assertCountEqual([call.args[0].name for call in verify.call_args_list],
+                              [good.name, repaired.name, repaired.name, corrupt.name, corrupt.name])
+        for source in (repaired, corrupt):
+            self.assertEqual((config.output_folder / (source.name + ".incomplete")).read_bytes(), b"wrongbytes")
+
     def test_repeated_401_holds_only_missing_source_and_records_the_pending_stage(self):
         first, second = self.granule(), self.granule(scene="002F", concept="G2")
         endpoint = FakePagedEarthaccess([first, second])
