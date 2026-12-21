@@ -32,7 +32,7 @@ jobs:
         if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |
           .venv/bin/python -B -m tests.run_suite tests.test_lite_settings tests.test_lite_portable tests.test_lite_streaming tests.test_lite_v021 tests.test_lite_earthdata tests.test_lite_statistics
-          .venv/bin/python -B -m tests.run_suite tests.test_cloud_parallel tests.test_cloud_upload.ResumableHTTPTests tests.test_lite_lookahead
+          .venv/bin/python -B -m tests.run_suite tests.test_automatic_recovery tests.test_cloud_parallel tests.test_cloud_upload.ResumableHTTPTests tests.test_lite_lookahead
       - name: Synthetic netCDF extraction, mosaics and cleanup
         if: always() && steps.setup.outcome == 'success' && !cancelled()
         run: |

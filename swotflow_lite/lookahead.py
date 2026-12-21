@@ -131,12 +131,22 @@ def retry_deferred_transfers(project, plan, stop, progress):
             break
         # A previous publisher may have settled this row, including a lost EE
         # reply. Re-read the journal and recheck whole groups before every pass.
+        retried = {r["asset_id"] for group in pending.values() for r in group if r.get("network_retry")}
         latest = runner.cloud_rows(project)
-        transient = [r for r in latest if r.get("network_retry") and not r.get("local_proof_hold")
-                     and r["state"] in {"TRANSFER_RETRY", "SUBMITTING"}]
-        pending = _deferred_batches(project, plan, transient) if transient else {}
+        recovered = any(r["asset_id"] in retried and r["state"] in {"INGESTING", "VERIFIED"} for r in latest)
+        held = {name for b in plan["batches"] for name in b.get("local_holds", {}).get("mosaic", [])}
+        eligible = [r for r in latest if not r.get("local_proof_hold") and (
+            (r.get("network_retry") and r["state"] in {"TRANSFER_RETRY", "SUBMITTING"}) or
+            (recovered and (r["state"] == "WAITING_CAP" or r.get("capacity_pending") or r.get("retry_staged_read")))
+        ) and held.isdisjoint(r["receipt"]["sources"])]
+        pending = _deferred_batches(project, plan, eligible) if eligible else {}
         if not pending or stop.is_set() or finishing_batch(stop):
             break
+        # A recovered reservation may have freed a slot for a healthy sibling.
+        # Give it one immediate pass, without spinning on a full staging area.
+        if recovered:
+            attempt = 0
+            continue
         attempt += 1
         wait_for_service(controller, "retained Cloud transfers", attempt)
     return True

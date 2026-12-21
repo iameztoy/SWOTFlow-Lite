@@ -104,7 +104,7 @@ class OverlapTests(unittest.TestCase):
         stop.clear()
         with mock.patch.object(overlap,'reconcile'),mock.patch.object(runner,'cloud_rows',return_value=[row]), \
              mock.patch.object(runner,'verified_source_evidence',return_value=({},[])), \
-             mock.patch.object(overlap.time,'monotonic',side_effect=[0,50000]):
+             mock.patch.object(overlap,'monitoring_time',side_effect=[0,50000]):
             self.assertFalse(overlap.wait_for_room(self.project,plan,stop,lambda _:None,drain=True))
         self.assertEqual(plan['pipeline']['state'],'verification_pending')
 

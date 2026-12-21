@@ -16,6 +16,7 @@ export MAMBA_ROOT_PREFIX="$HOME/Library/Caches/SWOTFlow/mamba"
 mkdir -p "$MAMBA_ROOT_PREFIX"
 version=2.10.0-0
 sha=c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01
+package_sha=acef4eaab19ec2174ad5a449e5aad981ca326270db819502ff096a92fc31caa6
 mamba="$MAMBA_ROOT_PREFIX/micromamba-$version"
 checksum() {
     /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'
@@ -23,10 +24,15 @@ checksum() {
 if [[ ! -f "$mamba" || "$(checksum "$mamba")" != "$sha" ]]; then
     echo "Downloading the Apple Silicon package installer…"
     download="$(mktemp "$MAMBA_ROOT_PREFIX/installer.XXXXXXXX")"
-    trap 'rm -f "$download"' EXIT
+    trap 'rm -f "$download" "$download.tar.bz2"' EXIT
     /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-        "https://github.com/mamba-org/micromamba-releases/releases/download/$version/micromamba-osx-arm64" \
-        -o "$download"
+        "https://conda.anaconda.org/conda-forge/osx-arm64/micromamba-$version.tar.bz2" \
+        -o "$download.tar.bz2"
+    if [[ "$(checksum "$download.tar.bz2")" != "$package_sha" ]]; then
+        echo "Package archive checksum mismatch. Setup stopped." >&2
+        exit 1
+    fi
+    /usr/bin/tar -xOjf "$download.tar.bz2" bin/micromamba > "$download"
     if [[ "$(checksum "$download")" != "$sha" ]]; then
         echo "Package installer checksum mismatch. Setup stopped." >&2
         exit 1

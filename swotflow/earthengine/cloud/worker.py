@@ -2,6 +2,7 @@
 import base64
 from pathlib import Path
 import json
+import sqlite3
 import time
 import uuid
 from swotflow.earthengine.uploader import EarthEngineUIUploader, UploadItem, now_iso
@@ -419,7 +420,7 @@ class CloudUploader(EarthEngineUIUploader):
                     self.save(row)
                     self.cleanup(row)
                     self._terminal_reviewed.add(row["asset_id"])
-            except (GoogleReconnectStopped, DatabaseWaitStopped):
+            except (DatabaseWaitStopped, GoogleReconnectStopped, sqlite3.Error):
                 raise
             except ValueError as exc:
                 row.update(state="BLOCKED", error=str(exc)); self.save(row)
@@ -478,7 +479,7 @@ class CloudUploader(EarthEngineUIUploader):
             row.update(deleted_at=utc(), cleanup_error="")
             self.save(row)
             self._cleanup_retries.pop(row["asset_id"], None)
-        except (DatabaseWaitStopped, GoogleReconnectStopped):
+        except (DatabaseWaitStopped, GoogleReconnectStopped, sqlite3.Error):
             raise
         except Exception as exc:
             # Cloud cleanup failure must not turn verified ingestion into a failed upload.
@@ -685,7 +686,7 @@ class CloudUploader(EarthEngineUIUploader):
                 try:
                     self.logger.info("Cloud %s: %s", row["state"].lower(), row["asset_id"])
                     self.advance(row)
-                except (DatabaseWaitStopped, GoogleReconnectStopped):
+                except (DatabaseWaitStopped, GoogleReconnectStopped, sqlite3.Error):
                     raise
                 except ValueError as exc:
                     row.update(state="BLOCKED", error=str(exc)); self.save(row)

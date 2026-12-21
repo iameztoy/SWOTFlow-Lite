@@ -11,6 +11,7 @@ import requests
 
 from swotflow.earthengine.cloud import reconnect, transport
 from swotflow.project import contention
+from swotflow.verification import writer
 from swotflow_lite import lookahead
 from tests import test_cloud_parallel as parallel
 
@@ -92,6 +93,30 @@ class AutomaticRecoveryTests(unittest.TestCase):
         self.assertFalse(self.transport.requests)
         self.assertFalse(self.transport.objects)
 
+    def test_stop_while_queued_for_verification_writer(self):
+        self.stop.wait.return_value = True
+        with writer.verification_writer(self.worker.store.path):
+            with self.assertRaises(contention.DatabaseWaitStopped):
+                with writer.verification_writer(self.worker.store.path):
+                    self.fail("Another writer still owns the file lock")
+        self.stop.wait.assert_called_once_with(0)
+
+    def test_fatal_database_error_after_submission_cannot_trigger_cloud_retry(self):
+        first, _ = self.two_batch_plan()
+        put = self.worker.journal.put
+        def persist(row):
+            if row["state"] == "INGESTING":
+                raise sqlite3.OperationalError("disk is full")
+            return put(row)
+        with mock.patch.object(self.worker.journal, "put", side_effect=persist):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "disk is full"):
+                self.run_worker()
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual(row["state"], "SUBMITTING")
+        self.assertEqual(self.transport.requests, [row["request_id"]])
+        self.assertTrue(self.transport.objects)
+        self.assertTrue(self.path.exists())
+
     def test_no_retry_for_full_disk_permission_missing_table_or_integrity_error(self):
         for code in (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_FULL, sqlite3.SQLITE_CORRUPT):
             exc = sqlite3.OperationalError("database is locked")
@@ -144,6 +169,18 @@ class AutomaticRecoveryTests(unittest.TestCase):
         with mock.patch.object(reconnect.time, "monotonic", side_effect=[10, 11, 3611, 3614]):
             before = reconnect.monitoring_time()
             self.controller.pause(3600)
+            self.assertEqual(reconnect.monitoring_time() - before, 4)
+
+    def test_overlapping_database_and_google_waits_freeze_the_same_deadline(self):
+        def nested(seconds):
+            self.assertEqual(reconnect.monitoring_time(), 11)
+            if seconds == 60:
+                self.controller.pause(1)
+            return False
+        self.stop.wait.side_effect = nested
+        with mock.patch.object(reconnect.time, "monotonic", side_effect=[10, 11, 71, 74]):
+            before = reconnect.monitoring_time()
+            self.controller.pause(60)
             self.assertEqual(reconnect.monitoring_time() - before, 4)
 
     def test_poll_outage_uses_same_operation_and_preserves_bytes(self):
@@ -202,4 +239,31 @@ class AutomaticRecoveryTests(unittest.TestCase):
         self.assertEqual(set(self.transport.requests), {row["request_id"]})
         self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "VERIFIED")
         self.assertEqual(self.transport.events.count(("transfer", first.asset_id)), 1)
+        self.assertFalse(self.transport.objects)
+
+    def test_returning_bucket_frees_capacity_for_other_batch_during_final_pass(self):
+        first, following = self.two_batch_plan()
+        upload = self.transport.upload_isolated
+        def unavailable(*args):
+            if not self.stop.wait.called:
+                raise transport.CloudHTTPError("Transfer mosaic", 503)
+            return upload(*args)
+        plan = json.loads((self.config.mosaic_manifest_csv.parent / "lite_plan.json").read_text())
+        project = SimpleNamespace(config={"lite": {}, "cloud_upload": {}}, root=self.root)
+        def retry(_project, _plan, batch, files, progress):
+            if batch["id"] == "following" and not self.stop.wait.called:
+                return True  # Its only staging slot remains reserved by the first receipt.
+            self.worker.lite_batch_id = batch["id"]
+            self.items = [item for item in (first, following) if item.local_file in files]
+            return self.run_worker() in (0, 2)
+        with mock.patch.object(self.transport, "upload_isolated", side_effect=unavailable), \
+             mock.patch.object(lookahead.runner, "cloud_rows", side_effect=lambda _: self.worker.rows()), \
+             mock.patch.object(lookahead, "_retry_batch", side_effect=retry):
+            self.assertEqual(self.run_worker(), 2)
+            self.worker.prepare(following, wait_for_capacity=True)
+            self.assertTrue(lookahead.retry_deferred_transfers(project, plan, self.stop, self.messages.append))
+        self.stop.wait.assert_called_once_with(60)
+        for item in (first, following):
+            self.assertEqual(self.worker.journal.get(item.asset_id)["state"], "VERIFIED")
+            self.assertEqual(self.transport.events.count(("transfer", item.asset_id)), 1)
         self.assertFalse(self.transport.objects)

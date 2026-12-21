@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from copy import deepcopy
 from pathlib import Path
 from queue import SimpleQueue, Empty
+import sqlite3
 import time
 
 from swotflow.earthengine.cloud.journal import utc
@@ -56,7 +57,7 @@ def run_parallel(worker, items, deadline):
 
     def failure(row, phase, exc):
         nonlocal halted
-        if isinstance(exc, (DatabaseWaitStopped, GoogleReconnectStopped)):
+        if isinstance(exc, (DatabaseWaitStopped, GoogleReconnectStopped, sqlite3.Error)):
             raise exc
         row.pop("network_retry", None)
         if temporary_google_error(exc):

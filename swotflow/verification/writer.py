@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import BinaryIO, Iterator
 
 from swotflow.earthengine.cloud.reconnect import current_reconnect
-from swotflow.project.contention import wait
+from swotflow.project.contention import DatabaseWaitStopped, wait
 
 WRITER_WAIT_SECONDS = 300.0
 WRITER_POLL_SECONDS = 0.05
@@ -78,6 +78,8 @@ def verification_writer(database: Path) -> Iterator[None]:
                     wait(controller, database.name, "verification writer", attempt)
                     attempt += 1
                     continue
+                if controller and controller.wait(0):
+                    raise DatabaseWaitStopped(f"Stopped waiting for {database.name} verification writer.")
                 if now >= deadline:
                     _LOG.error("Verification writer remained busy for %.1f seconds; "
                                "no success receipt was written. Resume retains the affected files.", now - started)

@@ -5,6 +5,7 @@
 - Automatic processing coordinates project writers and waits for busy SQLite databases. The Process panel identifies the database, operation and retry delay. Stop remains available.
 - **Unattended recovery** extends temporary Google and Earth Engine retries to inventory pages, task checks and eligible interrupted transfers. Independent files can proceed. Retry sleeps pause the monitoring budget.
 - Resume keeps the same project, request identifiers, checksum checks, native grids, staging limits and verification requirements. No additional pixel comparisons or data migration are needed.
+- Fresh Apple Silicon installations verify the conda-forge archive and the same pinned micromamba executable. Existing installations need no setup changes.
 - To update, wait until idle, choose **Check for updates… → Install → Restart Lite**, open the same project, confirm **Unattended recovery** and use **Start / Resume**.
 
 ## 0.23.4 - 18 December 2026

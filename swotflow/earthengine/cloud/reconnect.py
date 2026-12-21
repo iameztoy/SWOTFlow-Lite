@@ -16,22 +16,27 @@ class Reconnect:
     report: Callable[[str], None]
     extended: bool = False
     _paused: float = 0
-    _last_end: float = 0
+    _waiting: int = 0
+    _started: float = 0
     _lock: Lock = field(default_factory=Lock)
 
     def pause(self, seconds: float) -> bool:
         """Exclude overlapping outage waits only once from monitoring budgets."""
-        started = time.monotonic()
+        with self._lock:
+            if not self._waiting:
+                self._started = time.monotonic()
+            self._waiting += 1
         try:
             return self.wait(seconds)
         finally:
             with self._lock:
-                end = time.monotonic()
-                self._paused += max(0, end - max(started, self._last_end))
-                self._last_end = end
+                self._waiting -= 1
+                if not self._waiting:
+                    self._paused += time.monotonic() - self._started
 
     def clock(self):
-        return time.monotonic() - self._paused
+        with self._lock:
+            return (self._started if self._waiting else time.monotonic()) - self._paused
 
 
 _automatic = ContextVar("swotflow_google_reconnect", default=None)

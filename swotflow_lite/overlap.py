@@ -1,8 +1,6 @@
 """Bounded overlap with remote EE work; never run two local project writers."""
 from __future__ import annotations
 
-import time
-
 from swotflow.project.lock import automation_lock, upload_lock
 from swotflow.earthengine.cloud.reconnect import monitoring_time
 from swotflow_lite.project import write_json

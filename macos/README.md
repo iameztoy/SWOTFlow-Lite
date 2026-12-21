@@ -14,7 +14,7 @@ Use this guide for an M-series Mac, including an M4 Pro running macOS 15 Sequoia
 bash macos/Setup_SWOTFlow.command
 ```
 
-Setup checks for native Apple Silicon, verifies a pinned [micromamba](https://github.com/mamba-org/micromamba-releases/releases/tag/2.10.0-0) download and installs the dependencies from conda-forge and PyPI. It creates a Python 3.12 desktop environment in `.venv` and a separate GDAL environment with netCDF support in `.conda/swot_gdal`. The package cache lives under `~/Library/Caches/SWOTFlow`. Allow several GB of space and an internet connection. Setup leaves system Python and your shell settings alone. You can run it again in the same folder after an interrupted package download.
+Setup checks for native Apple Silicon, verifies both the pinned [conda-forge micromamba package](https://anaconda.org/conda-forge/micromamba) and its executable, and installs the dependencies from conda-forge and PyPI. It creates a Python 3.12 desktop environment in `.venv` and a separate GDAL environment with netCDF support in `.conda/swot_gdal`. The package cache lives under `~/Library/Caches/SWOTFlow`. Allow several GB of space and an internet connection. Setup leaves system Python and your shell settings alone. You can run it again in the same folder after an interrupted package download.
 
 ## Open SWOTFlow
 
