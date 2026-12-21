@@ -1,7 +1,9 @@
 """Real SQLite locks, recorded request identities and offline Google failures."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
+import sys
 import threading
 from types import SimpleNamespace
 import unittest
@@ -35,6 +37,206 @@ class AutomaticRecoveryTests(unittest.TestCase):
         db = self.enterContext(closing(sqlite3.connect(path)))
         db.execute("BEGIN IMMEDIATE")
         return db
+
+    def simulate_wait(self, times, *, then=None, initial=0):
+        """Advance only the contention clock. SQLite and the project files are real."""
+        clock = self.enterContext(mock.patch.object(contention, "monotonic", return_value=initial))
+        ticks = iter(times)
+        def advance(_seconds):
+            tick = next(ticks, None)
+            if tick is None:
+                if then is None:
+                    self.fail("Unexpected extra wait")
+                return then()
+            clock.return_value = tick
+            return False
+        self.stop.wait.side_effect = advance
+
+    def test_long_lock_after_ee_accepts_only_restarts_journal_access(self):
+        first, _ = self.two_batch_plan()
+        submit = self.transport.submit
+        def accept(request_id, manifest):
+            receipt = submit(request_id, manifest)
+            lock = self.hold(self.worker.journal.path)
+            def release():
+                self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "SUBMITTING")
+                self.assertEqual(self.transport.requests, [request_id])
+                self.assertTrue(self.transport.objects)
+                self.assertTrue(self.path.exists())
+                lock.rollback()
+            self.simulate_wait([300, 1800, 1830], then=release)
+            return receipt
+        with mock.patch.object(self.transport, "submit", side_effect=accept):
+            self.assertEqual(self.run_worker(), 0)
+        row = self.worker.journal.get(first.asset_id)
+        self.assertEqual(row["state"], "VERIFIED")
+        self.assertEqual(self.transport.requests, [row["request_id"]])
+        for operation in ("transfer", "submit", "delete"):
+            self.assertEqual(self.transport.events.count((operation, first.asset_id)), 1)
+        self.assertTrue(any("Database stalled" in m and "cloud_uploads.sqlite3" in m for m in self.messages))
+        self.assertIn("Database available", self.messages[-1])
+
+    def test_renew_only_after_continuous_lock_and_restore_connection_settings(self):
+        path = self.worker.report.database.path
+        with closing(contention.connect(path)) as db:
+            db.row_factory = sqlite3.Row
+            for sql in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL",
+                        "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON"):
+                db.execute(sql).fetchall()
+            lock = self.hold(path)
+            self.simulate_wait([299, 300, 1799, 1800, 1830], then=lock.rollback)
+            with mock.patch.object(sqlite3, "connect", wraps=sqlite3.connect) as opening:
+                db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(opening.call_count, 3)  # 300, 1800, 1830
+            self.assertTrue(all(call.args[0].endswith("?mode=rw") for call in opening.call_args_list))
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT 12 AS value").fetchone()["value"], 12)
+            db.rollback()
+        self.assertNotIn("Reopening", self.messages[1])
+        self.assertIn("Reopening", self.messages[2])
+        self.assertNotIn("stalled", self.messages[3])
+        self.assertIn("stalled", self.messages[4])
+        self.assertIn("Database available", self.messages[-1])
+
+    def test_read_only_handle_stays_read_only_after_renewal(self):
+        path = self.root / "held-read.sqlite3"
+        with closing(sqlite3.connect(path)) as owner, closing(contention.connect(path, readonly=True)) as reader:
+            owner.execute("CREATE TABLE entries (id INTEGER)")
+            owner.execute("BEGIN EXCLUSIVE")
+            self.simulate_wait([300, 1800], then=owner.rollback)
+            self.assertEqual(reader.execute("SELECT * FROM entries").fetchall(), [])
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                reader.execute("INSERT INTO entries VALUES (1)")
+
+    def test_long_busy_commit_keeps_exact_transaction_and_preserves_stop(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                path = self.root / f"commit-{stop}.sqlite3"
+                with closing(sqlite3.connect(path)) as reader:
+                    reader.execute("CREATE TABLE entries (id INTEGER)")
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT * FROM entries").fetchall()
+                    with closing(contention.connect(path)) as writer_db:
+                        writer_db.execute("BEGIN IMMEDIATE")
+                        writer_db.execute("INSERT INTO entries VALUES (1)")
+                        self.simulate_wait([300, 1800], then=(lambda: True) if stop else reader.rollback)
+                        with mock.patch.object(sqlite3, "connect", side_effect=AssertionError("replaced a live commit")):
+                            if stop:
+                                with self.assertRaises(contention.DatabaseWaitStopped):
+                                    writer_db.commit()
+                                self.assertTrue(writer_db.in_transaction)
+                            else:
+                                writer_db.commit()
+                    reader.rollback()
+                    self.assertEqual(reader.execute("SELECT * FROM entries").fetchall(), [] if stop else [(1,)])
+        self.assertTrue(any("Database stalled" in m and "commit" in m for m in self.messages))
+
+    def test_stop_after_releasing_waiting_handle_keeps_saved_receipt(self):
+        self.two_batch_plan()
+        row = self.worker.prepare(self.item)
+        lock = self.hold(self.worker.journal.path)
+        self.simulate_wait([300, 1800], then=lambda: True)
+        with self.assertRaises(contention.DatabaseWaitStopped):
+            self.worker.journal.put({**row, "state": "STAGED"})
+        lock.rollback()
+        self.assertEqual(self.worker.journal.get(self.item.asset_id)["state"], "PREPARED")
+        self.assertFalse(self.transport.requests)
+        self.assertFalse(self.transport.objects)
+
+    def test_healthy_work_never_starts_database_monitor_even_if_idle_for_hours(self):
+        with mock.patch.object(contention, "monotonic", side_effect=AssertionError("unnecessary timer")):
+            first, _ = self.two_batch_plan()
+            self.assertEqual(self.run_worker(), 0)
+            self.assertEqual(self.worker.journal.get(first.asset_id)["state"], "VERIFIED")
+        self.stop.wait.assert_not_called()
+        self.assertFalse(self.messages)
+
+    def test_verification_gate_reopens_only_waiting_handle_and_never_steals_lock(self):
+        path = self.worker.store.path
+        with mock.patch.object(writer, "WRITER_NOTICE_SECONDS", 0):
+            with writer.verification_writer(path):
+                lockfile = path.parent / ".verification-writer.lock"
+                identity = lockfile.stat()
+                start = writer.time.monotonic()
+                self.simulate_wait([start + 305, start + 1805], then=lambda: True, initial=start + 1)
+                with self.assertRaises(contention.DatabaseWaitStopped):
+                    with writer.verification_writer(path):
+                        self.fail("Second owner entered the gate")
+                self.assertEqual(identity.st_ino, lockfile.stat().st_ino)
+            with writer.verification_writer(path):
+                self.assertTrue(lockfile.exists())
+        self.assertTrue(any("Database stalled" in m and "verification writer" in m for m in self.messages))
+
+    def test_idle_time_between_lock_incidents_does_not_count_and_open_reads_are_preserved(self):
+        path = self.root / "reads.sqlite3"
+        with closing(sqlite3.connect(path)) as owner, closing(contention.connect(path)) as db:
+            owner.execute("PRAGMA journal_mode=WAL")
+            owner.execute("CREATE TABLE entries (id INTEGER)")
+            owner.executemany("INSERT INTO entries VALUES (?)", [(1,), (2,)])
+            owner.commit()
+            cursor = db.execute("SELECT id FROM entries ORDER BY id")
+            self.assertEqual(cursor.fetchone()[0], 1)
+            owner.execute("BEGIN IMMEDIATE")
+            self.simulate_wait([300, 1800], then=owner.rollback)
+            with mock.patch.object(sqlite3, "connect", side_effect=AssertionError("discarded live cursor")):
+                db.execute("BEGIN IMMEDIATE")
+                self.assertEqual(cursor.fetchall(), [(2,)])
+                db.rollback()
+            self.messages.clear()
+            owner.execute("BEGIN IMMEDIATE")
+            self.simulate_wait([], initial=36000, then=owner.rollback)
+            db.execute("BEGIN IMMEDIATE")
+            self.assertFalse(any("stalled" in m or "Reopening" in m for m in self.messages))
+
+    def test_changed_database_is_never_recreated_or_written_after_wait(self):
+        path = self.root / "identity.sqlite3"
+        with closing(sqlite3.connect(path)) as owner, closing(contention.connect(path)) as db:
+            owner.execute("CREATE TABLE entries (id INTEGER)")
+            owner.execute("BEGIN IMMEDIATE")
+            def replace():
+                owner.rollback()
+                owner.close()
+                path.rename(path.with_suffix(".original"))
+                with closing(sqlite3.connect(path)) as other:
+                    other.execute("CREATE TABLE replacement (id INTEGER)")
+            self.simulate_wait([300], then=replace)
+            with self.assertRaisesRegex(sqlite3.OperationalError, "changed"):
+                db.execute("BEGIN IMMEDIATE")
+        with closing(sqlite3.connect(path)) as other:
+            self.assertEqual(other.execute("SELECT name FROM sqlite_master").fetchall(), [("replacement",)])
+
+    def test_background_download_wait_is_cancelled_without_granting_google_retries(self):
+        path = self.worker.journal.path
+        cancelled = threading.Event()
+        def acquire():
+            self.assertIsNone(reconnect.current_reconnect())
+            with closing(contention.connect(path)) as db:
+                db.execute("BEGIN IMMEDIATE")
+        lock = self.hold(path)
+        self.stop.wait.side_effect = lambda _: cancelled.set()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.assertRaises(contention.DatabaseWaitStopped):
+                pool.submit(reconnect.database_task(acquire, cancelled)).result(timeout=5)
+            self.assertIsNone(pool.submit(reconnect.database_reconnect).result(timeout=5))
+        lock.rollback()
+        self.assertIn("Database busy", self.messages[0])
+
+    def test_gdal_children_get_database_stop_only_during_automatic_processing(self):
+        from swotflow.processing.automation import run_subprocess_stage
+        child = ("from swotflow.earthengine.cloud.reconnect import current_reconnect, database_reconnect; "
+                 "assert current_reconnect() is None; r=database_reconnect(); "
+                 "print('stopped' if r and r.wait(1) else 'active' if r else 'ordinary', flush=True)")
+        for stage, stopped, expected in (("extract", False, "active"), ("mosaic", True, "stopped")):
+            self.stop.wait.return_value = stopped
+            result = run_subprocess_stage([sys.executable, "-B", "-c", child], self.root / "child.log", stage=stage)
+            self.assertEqual(result, (0, expected))
+        with reconnect.automatic_reconnect(None, self.messages.append):
+            with reconnect.child_reconnect_environment("mosaic") as environment:
+                self.assertEqual(environment, {})
+            with closing(contention.connect(self.worker.journal.path)) as db:
+                self.assertIsInstance(db, sqlite3.Connection)
 
     def test_journal_locked_immediately_after_ee_accepts_no_duplicate_or_early_delete(self):
         first, _ = self.two_batch_plan()

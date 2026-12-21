@@ -8,7 +8,7 @@ SWOTFlow is the name of the Lite application from v0.20.0 onward. The launcher a
 
 If a run is active, let it finish or choose **Stop after current stage** and wait for the worker to stop. Use **Check for updates… → Install → Restart Lite** when the application is idle.
 
-Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.23.4 can use their saved plans in v0.24.0. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
+Choose **Home → Open project**, select the existing data folder’s `project.yaml` and choose **Process → Start / Resume**. Projects from v0.19.2 through v0.24.0 can use their saved plans in v0.24.1. Updating the software alone does not require a new catalogue search. Keep a transferred project active on only one computer.
 
 For versions before v0.14.0, close Lite, run the **Enable_Lite_Updates.pyz** file supplied with the release, and select the folder containing **Start_SWOTFlow_Lite.cmd**. This one-time installer enables the button and includes the new version. You can run it with the existing application's Python.
 
@@ -117,7 +117,9 @@ Before leaving a computer running, check **Cloud → Check Cloud access** and **
 
 In **Process**, select **Unattended recovery** (off by default), choose **Project → Save settings** and use **Start / Resume**. You can keep your existing catalogue, preparation window, batch-ahead settings and staging limit. A temporary NASA catalogue or transfer failure gets another attempt after 1, 5, 15 and 30 minutes, then hourly. Server-requested delays and work already in progress may extend the wait. During an outage, small requests for outstanding files test whether normal transfers can resume.
 
-Automatic processing waits for busy project databases. The Process panel names the database, operation and next retry. Keep one active copy of the project and leave the database and lock files in place. If the wait persists, close any external database editor. Stop after current stage ends the wait and keeps the saved work for Resume.
+During automatic processing, Lite measures how long a specific operation keeps encountering a database lock. The Process panel shows the database, operation, elapsed time and retry delay. A long download, mosaic or Earth Engine task alone cannot trigger recovery. This protection works even with Unattended recovery turned off.
+
+After five minutes of confirmed contention, Lite reopens the waiting connection if safe. After 30 minutes it reports “Database stalled” and retries with a fresh connection each time it can safely do so. A pending commit stays on the same connection. No operation is marked complete while its evidence is missing. Lite cannot force another program to release a lock, so work requiring that database may still wait. Keep only one active project copy. Close any external database editor and leave the database and lock files in place. Stop after current stage ends the wait and keeps saved work for Resume.
 
 With Unattended recovery enabled, temporary Earth Engine collection and inventory failures retry after 1, 5, 15 and 30 minutes, then hourly. The same schedule applies when all pending task checks are unreachable and when eligible network failures remain after other batches. Recorded retry waits do not count against the EE monitoring deadline. Individual files can wait while healthy groups continue. Interrupted transfers retain their staging evidence and uncertain imports retain the original request ID. Review permanent errors and source conflicts in Project integrity.
 

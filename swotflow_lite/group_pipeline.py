@@ -11,6 +11,7 @@ from typing import Callable
 
 import yaml
 
+from swotflow.earthengine.cloud.reconnect import database_task
 from swotflow.processing import automation as engine
 from swotflow.processing.automation_years import storage_reserve_failure
 from swotflow.processing.download import DownloadConfig, DownloadPreview, DownloadResult
@@ -134,7 +135,7 @@ def download_and_prepare(state: engine.AutomationRunState, tile: str, path: Path
     with ExitStack() as workers:
         if early is None:
             producer = workers.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-nasa"))
-            future = producer.submit(fetch)
+            future = producer.submit(database_task(fetch, cancelled))
         else:
             workers.callback(early.close)
             future = early.adopt(download_progress)

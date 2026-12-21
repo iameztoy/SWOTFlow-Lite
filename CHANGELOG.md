@@ -1,5 +1,11 @@
 # Release history
 
+## 0.24.1 - 21 December 2026
+
+- Automatic processing detects a persistent database lock on the affected operation. After five minutes Lite can reopen an idle connection. After 30 minutes it reports the stall and releases eligible waiting connections between attempts. Active commits keep their original transaction.
+- Database waits in background downloads, extraction and mosaicking honor Stop. Slow tasks alone never trigger recovery. A lock held indefinitely by another process can still delay work that depends on that database.
+- Existing projects retain the same source checks, upload receipts, limits and cleanup rules. Update while idle, reopen the same project and select **Start / Resume**.
+
 ## 0.24.0 - 21 December 2026
 
 - After a NASA HTTP 401 reconnect, Lite verifies each replacement against NASA's checksum even when Windows reports the same size and timestamps as the rejected file. Files already verified in the batch are reused.

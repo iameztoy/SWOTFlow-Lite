@@ -4,6 +4,7 @@ import shutil
 import time
 from threading import Event, Lock
 
+from swotflow.earthengine.cloud.reconnect import database_task
 from swotflow.processing import download
 from swotflow.verification.download import provider_integrity
 from swotflow_lite.group_pipeline import VerifiedGroups
@@ -55,7 +56,7 @@ class CleanupDownload:
         from swotflow.processing.automation import now_text
         self.started = now_text()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-cleanup-download")
-        self.future = self.pool.submit(self.fetch)
+        self.future = self.pool.submit(database_task(self.fetch, self.cancelled))
 
     def is_set(self):
         return self.cancelled.is_set() or self.stop.is_set()

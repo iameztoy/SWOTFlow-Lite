@@ -1,7 +1,7 @@
 name: Windows release and resume
 on:
   push:
-    branches: ['br/recover-automatic-handoffs']
+    branches: ['br/recover-stalled-database-locks']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,10 +15,10 @@ jobs:
         include:
           - os: windows-2022
             python: '3.11'
-            before: v0.23.4
+            before: v0.24.0
           - os: windows-2025
             python: '3.12'
-            before: v0.23.4
+            before: v0.24.0
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -37,7 +37,7 @@ jobs:
       - name: Set up original Windows installation and exact release
         id: setup
         run: |
-          if ((git rev-parse v0.23.4) -ne 'a84d486d4e1ceaafdebe48610185f326a4aaf7ca') { throw 'Unexpected original release tag' }
+          if ((git rev-parse v0.24.0) -ne '3b840f1ee9f1d06c977ad841cdf03a6ef08f9b25') { throw 'Unexpected original release tag' }
           $original = Join-Path $env:RUNNER_TEMP 'Lite before update'
           $target = Join-Path $env:RUNNER_TEMP 'Lite release'
           foreach ($tag in @($env:BEFORE, 'HEAD')) {
@@ -77,7 +77,7 @@ jobs:
           "GDAL_PYTHON=$prefix\python.exe" >> $env:GITHUB_ENV
           Set-Location $env:TARGET
           & $env:APP_PYTHON -B -c "from swotflow.core.gdal import check_gdal_runtime, DEFAULT_GDAL_PYTHON; check=check_gdal_runtime(DEFAULT_GDAL_PYTHON.resolve()); print(check); assert check.ok"
-      - name: Stop during an outage, install the candidate via the updater, restart and resume the same project
+      - name: Update from v0.24.0, resume and recover a locked journal after EE accepts a request
         timeout-minutes: 7
         if: always() && steps.gdal.outcome == 'success' && !cancelled()
         run: |
@@ -86,7 +86,7 @@ jobs:
           Set-Location $env:ORIGINAL
           & $env:APP_PYTHON -B "$env:GITHUB_WORKSPACE\tools\windows_upgrade.py"
           if ($LASTEXITCODE) { throw 'Upgrade or recovery failed' }
-          if ((& $env:APP_PYTHON -B -m swotflow_lite --version) -ne '0.24.0') { throw 'Launcher did not persist the update' }
+          if ((& $env:APP_PYTHON -B -m swotflow_lite --version) -ne '0.24.1') { throw 'Launcher did not persist the update' }
       - name: Real raster work, interrupted cleanup and recovery
         if: always() && steps.gdal.outcome == 'success' && !cancelled()
         run: |

@@ -15,7 +15,7 @@ from swotflow.processing import automation, download
 from tests.test_download_tool import FakeEarthaccess, FakeGranule
 from tests.test_lite_grouping import name
 
-TARGET = "0.24.0"
+TARGET = "0.24.1"
 COMMIT = os.environ.get("GITHUB_SHA")
 
 
@@ -155,6 +155,43 @@ def simulate_services(folder, old):
     return cloud, fetched
 
 
+def interrupt_journal(ui, cloud, root):
+    """Hold a real SQLite write lock after a simulated EE acceptance in the new app."""
+    import sqlite3
+    from swotflow.project import contention
+
+    # Shorten only the test thresholds. The launcher, retry waits and SQLite are real.
+    contention.BUSY_SECONDS = 0.1
+    contention.REOPEN_SECONDS = 0.5
+    contention.STALL_SECONDS = 2.5
+    messages = []
+    emit, submit = ui.emit, cloud.submit
+    blocker = None
+
+    def accepted(request_id, manifest):
+        nonlocal blocker
+        operation = submit(request_id, manifest)
+        if len(cloud.requests) == 2:  # First new request after Resume.
+            path = root / "00_logs" / "cloud_uploads.sqlite3"
+            blocker = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
+            blocker.execute("BEGIN IMMEDIATE")
+        return operation
+
+    def observe(text):
+        nonlocal blocker
+        if text.startswith("Database ") and "cloud_uploads.sqlite3" in text:
+            messages.append(text)
+            print(text, flush=True)
+            if text.startswith("Database stalled") and blocker is not None:
+                blocker.rollback()
+                blocker.close()
+                blocker = None
+        emit(text)
+
+    cloud.submit, ui.emit = accepted, observe
+    return messages
+
+
 def add_driver():
     from tkinter import filedialog, messagebox, ttk
     from swotflow_lite import app, statistics
@@ -208,6 +245,8 @@ def add_driver():
         ui.notebook.select(next(t for t in ui.notebook.tabs() if ui.notebook.tab(t, "text") == "Process"))
         start = button("Start / Resume")
         update = button("Check for updates…")
+        if not old:
+            contention_log = interrupt_journal(ui, cloud, root)
         start.invoke()
         assert ui.busy and update.instate(["disabled"]), errors
         if old:
@@ -243,6 +282,9 @@ def add_driver():
             assert ui.restart_for_update and save.call_count == 1
         else:
             assert saved["pipeline"]["state"] == "complete", saved["pipeline"]
+            assert any("Reopening" in m for m in contention_log), contention_log
+            assert any(m.startswith("Database stalled") for m in contention_log), contention_log
+            assert contention_log[-1].startswith("Database available"), contention_log
             assert len(fetched) == len(set(fetched)) == 56 and all("_042_" not in n for n in fetched)
             assert runner.verified_sources(ui.project) == saved["batches"][0]["expected"]
             assert len(runner.verified_sources(ui.project)) == 67

@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from swotflow.earthengine.cloud.reconnect import current_reconnect
-from swotflow.project.contention import DatabaseWaitStopped, wait
+from swotflow.earthengine.cloud.reconnect import database_reconnect
+from swotflow.project.contention import DatabaseWaitStopped, LockWait
 
 WRITER_WAIT_SECONDS = 300.0
 WRITER_POLL_SECONDS = 0.05
@@ -57,15 +57,17 @@ def verification_writer(database: Path) -> Iterator[None]:
     """
     path = database.resolve().with_name(".verification-writer.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as handle:
-        if os.fstat(handle.fileno()).st_size == 0:
+    handle = path.open("a+b")
+    try:
+        identity = os.fstat(handle.fileno())
+        if identity.st_size == 0:
             handle.write(b"0")
             handle.flush()
         started = time.monotonic()
         deadline = started + WRITER_WAIT_SECONDS
         next_notice = started + WRITER_NOTICE_SECONDS
-        controller = current_reconnect()
-        attempt = 0
+        controller = database_reconnect()
+        blocked = None
         while True:
             try:
                 _lock(handle)
@@ -75,8 +77,13 @@ def verification_writer(database: Path) -> Iterator[None]:
                     raise
                 now = time.monotonic()
                 if controller and now >= next_notice:
-                    wait(controller, database.name, "verification writer", attempt)
-                    attempt += 1
+                    if blocked is None:
+                        blocked = LockWait(controller, database.name, "verification writer", started=started)
+                    blocked.retry(handle.close)
+                    if handle.closed:
+                        handle = path.open("r+b")
+                        if not os.path.samestat(identity, os.fstat(handle.fileno())):
+                            raise OSError("Verification lock file changed. Review the project before Resume.")
                     continue
                 if controller and controller.wait(0):
                     raise DatabaseWaitStopped(f"Stopped waiting for {database.name} verification writer.")
@@ -90,6 +97,10 @@ def verification_writer(database: Path) -> Iterator[None]:
                     next_notice = now + WRITER_NOTICE_SECONDS
                 time.sleep(min(WRITER_POLL_SECONDS, deadline - now))
         try:
+            if blocked:
+                blocked.recovered()
             yield
         finally:
             _unlock(handle)
+    finally:
+        handle.close()

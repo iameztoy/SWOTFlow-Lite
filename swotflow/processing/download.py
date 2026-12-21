@@ -1489,12 +1489,13 @@ def transfer_with_verification(config, batch, transfer, verified, stop_event):
     """Report checksum-matched originals inside one ordinary parallel NASA request."""
     from swotflow.verification.download import provider_integrity
     from swotflow.verification.file_cache import content_signature
+    from swotflow.earthengine.cloud.reconnect import database_task
     # Earthaccess publishes a finished download to its final path. Check only
     # expected names and sizes, and send nothing until the provider digest agrees.
     waiting = {config.output_folder / g.file_name: (g, provider_integrity(g)[0]) for g in batch}
     observed = {}
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lite-earthdata") as pool:
-        future = pool.submit(transfer)
+        future = pool.submit(database_task(transfer))
         try:
             while not wait([future], timeout=1).done:
                 if stop_event is not None and stop_event.is_set():
